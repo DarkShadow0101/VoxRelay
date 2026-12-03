@@ -14,6 +14,11 @@ client/dist/
 .env.development.local
 .env.test.local
 .env.production.local
+server/.env
+server/.env.local
+preview/
+.agent/
+.agents/
 
 # Firebase
 server/firebase-service-account.json

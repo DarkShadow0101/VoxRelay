@@ -1,40 +1,64 @@
 import CryptoJS from 'crypto-js';
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import CallUI from '../components/VoiceCall/CallUI';
 import SignalingListener from '../components/SignalingListener';
+import { MoodAvatar, ContactAvatar, MOODS } from '../components/MoodAvatar';
+import {
+  SCENE_PALETTES,
+  BLEND_MODES,
+  applySceneCssVariables,
+  extractPaletteFromImage,
+} from '../utils/sceneThemes';
 
 import {
-  LogOut, User, MessageSquare, Paperclip, Send, File, Download, X, Sun, Moon, Check, CheckCheck, Mic, Square, Camera, Search, ArrowLeft, Clock, PhoneCall, Save, Database, Image as ImageIcon, Share, Trash2, Palette
+  LogOut,
+  User,
+  MessageSquare,
+  Paperclip,
+  Send,
+  File,
+  Download,
+  X,
+  Check,
+  CheckCheck,
+  Mic,
+  Square,
+  Camera,
+  Search,
+  ArrowLeft,
+  Clock,
+  PhoneCall,
+  Video,
+  Save,
+  Database,
+  Share,
+  Trash2,
+  CornerUpLeft,
+  Star,
+  Sparkles,
+  FileText,
+  Settings,
 } from 'lucide-react';
 
 import { storage, db } from '../firebase';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import {
-  collection, addDoc, onSnapshot, query, orderBy, getDocs, doc, writeBatch, updateDoc, getDoc, setDoc, Timestamp
+  collection,
+  addDoc,
+  onSnapshot,
+  query,
+  orderBy,
+  doc,
+  writeBatch,
+  updateDoc,
+  getDoc,
+  setDoc,
+  Timestamp,
 } from 'firebase/firestore';
-import { updateProfile } from "firebase/auth";
-
-// --- THEME CONFIGURATION ---
-const themeColors = {
-  purple: {
-    primary: '#7c3aed',
-    light: 'linear-gradient(135deg, #7c3aed 0%, #4f46e5 100%)',
-    dark: 'linear-gradient(135deg, #8b5cf6 0%, #6366f1 100%)',
-  },
-  blue: {
-    primary: '#2563eb',
-    light: 'linear-gradient(135deg, #2563eb 0%, #0ea5e9 100%)',
-    dark: 'linear-gradient(135deg, #3b82f6 0%, #0284c7 100%)',
-  },
-  green: {
-    primary: '#059669',
-    light: 'linear-gradient(135deg, #059669 0%, #10b981 100%)',
-    dark: 'linear-gradient(135deg, #10b981 0%, #34d399 100%)',
-  },
-};
+import { updateProfile } from 'firebase/auth';
 
 const disappearingMessageDurations = {
   off: { label: 'Off', duration: 0 },
@@ -47,44 +71,70 @@ const getSecretKey = (chatRoomId) => CryptoJS.SHA256(chatRoomId).toString();
 const encryptMessage = (text, chatRoomId) => CryptoJS.AES.encrypt(text, getSecretKey(chatRoomId)).toString();
 const decryptMessage = (encryptedText, chatRoomId) => {
   try {
-    if (!encryptedText) return "";
+    if (!encryptedText) return '';
     const bytes = CryptoJS.AES.decrypt(encryptedText, getSecretKey(chatRoomId));
     const originalText = bytes.toString(CryptoJS.enc.Utf8);
-    return originalText || "[Decryption Error]";
-  } catch (error) {
-    return "[Encrypted Message]";
+    return originalText || '[Encrypted Message]';
+  } catch {
+    return '[Encrypted Message]';
   }
+};
+
+const formatFileSize = (bytes) => {
+  if (!bytes) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 };
 
 const Dashboard = () => {
   const { currentUser, logout } = useAuth();
   const navigate = useNavigate();
-  
-  // UI States
+
+  // UI & Theme States
   const [notification, setNotification] = useState(null);
-  const [darkMode, setDarkMode] = useState(true); 
+  const [darkMode, setDarkMode] = useState(() => localStorage.getItem('vox_dark') === 'true');
+  const [sceneKey, setSceneKey] = useState(() => localStorage.getItem('vox_scene') || 'shrine');
+  const [blendIndex, setBlendIndex] = useState(0);
+  const [customPalette, setCustomPalette] = useState(null);
+
+  // Mood, Focus & Interactive Drawers
+  const [myMood, setMyMood] = useState(() => localStorage.getItem('vox_mood') || 'chill');
+  const [focusMode, setFocusMode] = useState(false);
+  const [showMoodPicker, setShowMoodPicker] = useState(false);
+  const [showOptionsBar, setShowOptionsBar] = useState(false);
+  const [showSummary, setShowSummary] = useState(false);
+  const [openTranscripts, setOpenTranscripts] = useState({});
+  const [deliveryPriority, setDeliveryPriority] = useState('normal'); // 'normal' | 'gentle' | 'urgent'
+  const [isWhisper, setIsWhisper] = useState(false);
+  const [whisperTimers, setWhisperTimers] = useState({}); // { [msgId]: secondsLeft }
+  const [showEmojiBar, setShowEmojiBar] = useState(false);
+  const [sideTab, setSideTab] = useState('chats'); // 'chats' | 'online' | 'saved'
+  const [savedUids, setSavedUids] = useState([]);
+  const typingTimeoutRef = useRef(null);
+
+  // Modals
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
   const [isDisappearingModalOpen, setIsDisappearingModalOpen] = useState(false);
-  
+  const [viewingMessage, setViewingMessage] = useState(null);
+  const [messageToDelete, setMessageToDelete] = useState(null);
+
   // Data States
   const [users, setUsers] = useState([]);
   const [selectedChatUser, setSelectedChatUser] = useState(null);
   const [messages, setMessages] = useState([]);
-  
+
   // Chat States
   const [loadingChat, setLoadingChat] = useState(false);
-  const [newMessage, setNewMessage] = useState("");
+  const [newMessage, setNewMessage] = useState('');
   const [isRecipientTyping, setIsRecipientTyping] = useState(false);
   const [replyingTo, setReplyingTo] = useState(null);
-  const [editingMessageId, setEditingMessageId] = useState(null);
-  const [editingMessageContent, setEditingMessageContent] = useState("");
-  
+
   // File/Media States
   const [fileToSend, setFileToSend] = useState(null);
   const [filePreview, setFilePreview] = useState('');
   const [isRecording, setIsRecording] = useState(false);
   const [mediaRecorder, setMediaRecorder] = useState(null);
-  const [viewingMessage, setViewingMessage] = useState(null);
   const [allowDownload, setAllowDownload] = useState(true);
   const [allowForward, setAllowForward] = useState(true);
 
@@ -93,16 +143,12 @@ const Dashboard = () => {
   const [currentChatConfig, setCurrentChatConfig] = useState(null);
   const [wallpaper, setWallpaper] = useState('');
   const [wallpaperFile, setWallpaperFile] = useState(null);
-  
-  // Settings Modal States
   const [wallpaperPreview, setWallpaperPreview] = useState('');
   const [newDisplayName, setNewDisplayName] = useState('');
   const [profilePicFile, setProfilePicFile] = useState(null);
   const [profilePicPreview, setProfilePicPreview] = useState('');
-
   const [isUpdatingProfile, setIsUpdatingProfile] = useState(false);
   const [selectedBackupFrequency, setSelectedBackupFrequency] = useState('off');
-  const [theme, setTheme] = useState('purple'); // Default theme
 
   // Search & Forwarding
   const [searchQuery, setSearchQuery] = useState('');
@@ -111,6 +157,7 @@ const Dashboard = () => {
 
   // Call UI States
   const [showCallUI, setShowCallUI] = useState(false);
+  const [callInitialVideo, setCallInitialVideo] = useState(false);
   const [incomingCallData, setIncomingCallData] = useState(null);
 
   // Refs
@@ -120,17 +167,34 @@ const Dashboard = () => {
   const wallpaperInputRef = useRef(null);
   const textareaRef = useRef(null);
   const audioChunksRef = useRef([]);
+  const speechRecRef = useRef(null);
+  const transcriptRef = useRef('');
 
-  // --- LOGOUT ---
+  // Effective scene (respects synced chat backdrop if active)
+  const effectiveSceneKey = currentChatConfig?.sharedBackdrop || sceneKey;
+  const activeScene = SCENE_PALETTES[effectiveSceneKey] || SCENE_PALETTES.shrine;
+  const activeBlend = BLEND_MODES[blendIndex] || BLEND_MODES[0];
+
+  // Auto-dismiss notifications
+  useEffect(() => {
+    if (!notification) return;
+    const t = setTimeout(() => setNotification(null), 3200);
+    return () => clearTimeout(t);
+  }, [notification]);
+
   const handleLogout = async () => {
-    try { await logout(); navigate('/login'); } 
-    catch (error) { console.error('Logout failed', error); }
+    try {
+      await logout();
+      navigate('/login');
+    } catch (error) {
+      console.error('Logout failed', error);
+    }
   };
 
-  // --- SCROLLING ---
-  useEffect(() => { messagesEndRef.current?.scrollIntoView({ behavior: "smooth" }); }, [messages, isRecipientTyping]);
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, isRecipientTyping]);
 
-  // --- AUTO RESIZE TEXTAREA ---
   useEffect(() => {
     if (textareaRef.current) {
       textareaRef.current.style.height = 'auto';
@@ -138,54 +202,132 @@ const Dashboard = () => {
     }
   }, [newMessage]);
 
-  // --- THEME APPLIER ---
+  // Extract palette dynamically if user uploaded a custom wallpaper
   useEffect(() => {
-    const root = document.documentElement;
-    const selectedTheme = themeColors[theme];
-
-    root.style.setProperty('--theme-color', selectedTheme.primary);
-    root.style.setProperty('--bubble-me-light', selectedTheme.light);
-    root.style.setProperty('--bubble-me-dark', selectedTheme.dark);
-
-    if (darkMode) {
-      root.style.setProperty('--bg-sidebar', '#111827');
-      root.style.setProperty('--bg-chat', '#0b0c10');
-      root.style.setProperty('--text-primary', '#f3f4f6');
-      root.style.setProperty('--bubble-other', '#1f2937');
-    } else {
-      root.style.setProperty('--bg-sidebar', '#ffffff');
-      root.style.setProperty('--bg-chat', '#f9fafb');
-      root.style.setProperty('--text-primary', '#1f2937');
-      root.style.setProperty('--bubble-other', '#ffffff');
+    let active = true;
+    if (!wallpaper) {
+      setCustomPalette(null);
+      return;
     }
-  }, [theme, darkMode]);
+    extractPaletteFromImage(wallpaper, darkMode).then((palette) => {
+      if (active) setCustomPalette(palette);
+    });
+    return () => {
+      active = false;
+    };
+  }, [wallpaper, darkMode]);
 
-  // --- INCOMING CALL HANDLER ---
-  const handleIncomingCall = useCallback(async (callerUid, payload, envelope) => {
-    let found = (users || []).find(u => u.uid === callerUid);
-    if (!found) {
-      try {
-        const userDoc = await getDoc(doc(db, 'users', callerUid));
-        found = userDoc.exists() ? { uid: callerUid, ...userDoc.data() } : { uid: callerUid, displayName: "Unknown" };
-      } catch (e) { found = { uid: callerUid, displayName: "Caller" }; }
-    }
-    setSelectedChatUser(found);
-    setIncomingCallData({ from: callerUid, payload, envelope });
-    setShowCallUI(true);
-  }, [users]);
+  // Apply scene variables across the entire app
+  useEffect(() => {
+    applySceneCssVariables({
+      sceneKey: effectiveSceneKey,
+      darkMode,
+      customWallpaperUrl: wallpaper || '',
+      customColors: wallpaper ? customPalette : null,
+      blendModeKey: activeBlend.key,
+    });
+    localStorage.setItem('vox_scene', sceneKey);
+    localStorage.setItem('vox_dark', String(darkMode));
+  }, [effectiveSceneKey, sceneKey, darkMode, wallpaper, customPalette, activeBlend.key]);
 
-  // --- ROBUST UPLOAD HELPER ---
+  // Incoming Call Handler
+  const handleIncomingCall = useCallback(
+    async (callerUid, payload, envelope) => {
+      let found = (users || []).find((u) => u.uid === callerUid);
+      if (!found) {
+        try {
+          const userDoc = await getDoc(doc(db, 'users', callerUid));
+          found = userDoc.exists() ? { uid: callerUid, ...userDoc.data() } : { uid: callerUid, displayName: 'Unknown' };
+        } catch {
+          found = { uid: callerUid, displayName: 'Caller' };
+        }
+      }
+      setSelectedChatUser(found);
+      setCallInitialVideo(false);
+      setIncomingCallData({ from: callerUid, payload, envelope });
+      setShowCallUI(true);
+    },
+    [users]
+  );
+
   const uploadFileToFirebase = async (file, path) => {
     const storageRef = ref(storage, path);
     const uploadTask = uploadBytes(storageRef, file);
-    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error("Upload timed out.")), 60000));
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('Upload timed out.')), 60000));
+    const snapshot = await Promise.race([uploadTask, timeout]);
+    return getDownloadURL(snapshot.ref);
+  };
+
+  // --- PERSIST PREFERENCES HELPERS ---
+  const persistUserFields = async (fields) => {
+    if (!currentUser?.uid) return;
     try {
-      const snapshot = await Promise.race([uploadTask, timeout]);
-      return await getDownloadURL(snapshot.ref);
-    } catch (error) {
-      console.error("Upload Error:", error);
-      throw error; 
+      await setDoc(doc(db, 'users', currentUser.uid), fields, { merge: true });
+    } catch (err) {
+      console.error('Failed to persist user update', err);
     }
+  };
+
+  const handleMoodChange = async (moodKey) => {
+    setMyMood(moodKey);
+    localStorage.setItem('vox_mood', moodKey);
+    setShowMoodPicker(false);
+    await persistUserFields({ mood: moodKey });
+    setNotification({ type: 'success', message: `Mood updated to ${MOODS[moodKey]?.label}` });
+  };
+
+  const handleToggleFocusMode = async () => {
+    const next = !focusMode;
+    setFocusMode(next);
+    await persistUserFields({ focusMode: next });
+    setNotification({
+      type: 'info',
+      message: next ? 'Focus Mode ON — quiet notifications' : 'Status set to Available',
+    });
+  };
+
+  const handleSelectScene = async (nextScene) => {
+    setSceneKey(nextScene);
+    setWallpaper('');
+    setWallpaperFile(null);
+    setWallpaperPreview('');
+    await persistUserFields({
+      preferences: { ...userPreferences, scene: nextScene, wallpaper: '' },
+    });
+    if (selectedChatUser && currentChatConfig?.sharedBackdrop) {
+      const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+      await setDoc(doc(db, 'chats', chatRoomId), { sharedBackdrop: nextScene }, { merge: true });
+    }
+  };
+
+  const handleToggleSyncBackdrop = async () => {
+    if (!selectedChatUser) {
+      setNotification({ type: 'info', message: 'Select a chat first to sync its backdrop.' });
+      return;
+    }
+    const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+    const isSynced = Boolean(currentChatConfig?.sharedBackdrop);
+    try {
+      await setDoc(
+        doc(db, 'chats', chatRoomId),
+        { sharedBackdrop: isSynced ? null : sceneKey },
+        { merge: true }
+      );
+      setNotification({
+        type: 'success',
+        message: isSynced ? 'Shared Backdrop Sync turned off' : `Synced ${activeScene.name} with ${selectedChatUser.displayName}`,
+      });
+    } catch {
+      setNotification({ type: 'error', message: 'Could not update shared backdrop.' });
+    }
+  };
+
+  const handleToggleSaveContact = async (uid, e) => {
+    e.stopPropagation();
+    const exists = savedUids.includes(uid);
+    const next = exists ? savedUids.filter((id) => id !== uid) : [...savedUids, uid];
+    setSavedUids(next);
+    await persistUserFields({ savedContacts: next });
   };
 
   // --- SEND MESSAGE ---
@@ -197,31 +339,109 @@ const Dashboard = () => {
     try {
       const encryptedText = encryptMessage(newMessage, chatRoomId);
       const messageData = {
-        type: 'text', text: encryptedText, senderId: currentUser.uid, timestamp: new Date().toISOString(),
-        read: false, delivered: false,
+        type: 'text',
+        text: encryptedText,
+        priority: deliveryPriority,
+        whisper: isWhisper,
+        revealed: false,
+        senderId: currentUser.uid,
+        timestamp: new Date().toISOString(),
+        read: false,
+        delivered: false,
       };
       if (currentChatConfig?.disappearingMessages?.duration > 0) {
-        messageData.disappearAt = Timestamp.fromDate(new Date(Date.now() + currentChatConfig.disappearingMessages.duration));
+        messageData.disappearAt = Timestamp.fromDate(
+          new Date(Date.now() + currentChatConfig.disappearingMessages.duration)
+        );
       }
       if (replyingTo) {
         messageData.replyTo = {
-          messageId: replyingTo.id, senderName: replyingTo.senderId === currentUser.uid ? 'You' : selectedChatUser.displayName,
-          fileType: replyingTo.fileType || null, text: replyingTo.text || null
+          messageId: replyingTo.id,
+          senderName: replyingTo.senderId === currentUser.uid ? 'You' : selectedChatUser.displayName,
+          fileType: replyingTo.fileType || null,
+          text: replyingTo.text || null,
         };
       }
       await addDoc(messagesRef, messageData);
-      setNewMessage("");
+      setNewMessage('');
       setReplyingTo(null);
-      setUsers(prev => {
-        const usersArray = prev || [];
-        const idx = usersArray.findIndex(u => u.uid === selectedChatUser.uid);
-        if (idx === -1) return usersArray;
-        const u = usersArray[idx];
-        return [u, ...usersArray.slice(0, idx), ...usersArray.slice(idx + 1)];
+      setDeliveryPriority('normal');
+      setIsWhisper(false);
+      setShowEmojiBar(false);
+      if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+      setDoc(doc(db, 'chats', chatRoomId), { typingStatus: { [currentUser.uid]: false } }, { merge: true }).catch(() => {});
+      setUsers((prev) => {
+        const arr = prev || [];
+        const idx = arr.findIndex((u) => u.uid === selectedChatUser.uid);
+        if (idx === -1) return arr;
+        const u = arr[idx];
+        return [u, ...arr.slice(0, idx), ...arr.slice(idx + 1)];
       });
-    } catch (error) {
+    } catch {
       setNotification({ type: 'error', message: 'Message failed to send.' });
     }
+  };
+
+  // --- LIVE TYPING INDICATOR ---
+  const handleTypingChange = (val) => {
+    setNewMessage(val);
+    if (!selectedChatUser || !currentUser) return;
+    const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+    setDoc(doc(db, 'chats', chatRoomId), { typingStatus: { [currentUser.uid]: Boolean(val.trim()) } }, { merge: true }).catch(() => {});
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    if (val.trim()) {
+      typingTimeoutRef.current = setTimeout(() => {
+        setDoc(doc(db, 'chats', chatRoomId), { typingStatus: { [currentUser.uid]: false } }, { merge: true }).catch(() => {});
+      }, 2000);
+    }
+  };
+
+  // --- MESSAGE REACTIONS ---
+  const handleToggleReaction = async (msg, emoji) => {
+    if (!selectedChatUser || !currentUser) return;
+    const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+    const currentReactions = msg.reactions || {};
+    const existingList = Array.isArray(currentReactions[emoji]) ? currentReactions[emoji] : [];
+    const hasReacted = existingList.includes(currentUser.uid);
+    const nextList = hasReacted
+      ? existingList.filter((id) => id !== currentUser.uid)
+      : [...existingList, currentUser.uid];
+    const nextReactions = { ...currentReactions };
+    if (nextList.length > 0) nextReactions[emoji] = nextList;
+    else delete nextReactions[emoji];
+    try {
+      await updateDoc(doc(db, 'chats', chatRoomId, 'messages', msg.id), { reactions: nextReactions });
+    } catch {
+      setNotification({ type: 'error', message: 'Failed to update reaction.' });
+    }
+  };
+
+  // --- WHISPER REVEAL & 15s AUTO-BURN ---
+  const handleRevealWhisper = async (msg) => {
+    if (!selectedChatUser || !currentUser || whisperTimers[msg.id] !== undefined) return;
+    const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+    let secs = 15;
+    setWhisperTimers((prev) => ({ ...prev, [msg.id]: secs }));
+    updateDoc(doc(db, 'chats', chatRoomId, 'messages', msg.id), { revealed: true }).catch(() => {});
+    const iv = setInterval(async () => {
+      secs -= 1;
+      if (secs <= 0) {
+        clearInterval(iv);
+        setWhisperTimers((prev) => {
+          const copy = { ...prev };
+          delete copy[msg.id];
+          return copy;
+        });
+        const burnedText = encryptMessage('💨 Whisper vanished.', chatRoomId);
+        await updateDoc(doc(db, 'chats', chatRoomId, 'messages', msg.id), {
+          text: burnedText,
+          whisper: false,
+          deleted: true,
+        }).catch(() => {});
+      } else {
+        setWhisperTimers((prev) => ({ ...prev, [msg.id]: secs }));
+      }
+    }, 1000);
   };
 
   // --- CONFIRM & UPLOAD FILE ---
@@ -238,16 +458,25 @@ const Dashboard = () => {
       const messagesRef = collection(db, 'chats', chatRoomId, 'messages');
       const encryptedFileName = encryptMessage(file.name, chatRoomId);
       const messageData = {
-        type: 'file', fileName: encryptedFileName, fileSize: file.size, fileType: file.type, fileUrl: downloadURL,
-        senderId: currentUser.uid, timestamp: new Date().toISOString(),
-        read: false, delivered: false,
-        allowDownload: allowDownload, allowForward: allowForward,
+        type: 'file',
+        fileName: encryptedFileName,
+        fileSize: file.size,
+        fileType: file.type,
+        fileUrl: downloadURL,
+        senderId: currentUser.uid,
+        timestamp: new Date().toISOString(),
+        read: false,
+        delivered: false,
+        allowDownload,
+        allowForward,
       };
       if (currentChatConfig?.disappearingMessages?.duration > 0) {
-        messageData.disappearAt = Timestamp.fromDate(new Date(Date.now() + currentChatConfig.disappearingMessages.duration));
+        messageData.disappearAt = Timestamp.fromDate(
+          new Date(Date.now() + currentChatConfig.disappearingMessages.duration)
+        );
       }
       await addDoc(messagesRef, messageData);
-      setNotification({ type: 'success', message: `File sent successfully!` });
+      setNotification({ type: 'success', message: 'File sent!' });
     } catch (error) {
       setNotification({ type: 'error', message: `Upload Failed: ${error.message}` });
     }
@@ -259,48 +488,90 @@ const Dashboard = () => {
     if (file.type.startsWith('image/')) setFilePreview(URL.createObjectURL(file));
     else setFilePreview('');
     setFileToSend(file);
-    setAllowDownload(true); setAllowForward(true);
+    setAllowDownload(true);
+    setAllowForward(true);
     e.target.value = null;
   };
 
-  // --- VOICE RECORDING ---
+  // --- VOICE RECORDING + LIVE WEB SPEECH TRANSCRIPT ---
   const handleStartRecording = async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       const recorder = new MediaRecorder(stream);
       setMediaRecorder(recorder);
       audioChunksRef.current = [];
-      recorder.ondataavailable = (e) => { if (e.data.size > 0) audioChunksRef.current.push(e.data); };
+      transcriptRef.current = '';
+
+      const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+      if (SpeechRecognition) {
+        try {
+          const rec = new SpeechRecognition();
+          rec.continuous = true;
+          rec.interimResults = false;
+          rec.lang = 'en-US';
+          rec.onresult = (event) => {
+            let chunk = '';
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+              chunk += event.results[i][0].transcript + ' ';
+            }
+            transcriptRef.current = (transcriptRef.current + ' ' + chunk).trim();
+          };
+          rec.start();
+          speechRecRef.current = rec;
+        } catch {
+          speechRecRef.current = null;
+        }
+      }
+
+      recorder.ondataavailable = (e) => {
+        if (e.data.size > 0) audioChunksRef.current.push(e.data);
+      };
       recorder.onstop = async () => {
+        if (speechRecRef.current) {
+          try { speechRecRef.current.stop(); } catch {}
+          speechRecRef.current = null;
+        }
         const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-        stream.getTracks().forEach(t => t.stop());
-        await handleSendAudioMessage(audioBlob);
+        stream.getTracks().forEach((t) => t.stop());
+        await handleSendAudioMessage(audioBlob, transcriptRef.current);
       };
       recorder.start();
       setIsRecording(true);
-    } catch (err) {
+    } catch {
       setNotification({ type: 'error', message: 'Microphone access denied.' });
     }
   };
-  const handleStopRecording = () => { if (mediaRecorder?.state === 'recording') mediaRecorder.stop(); setIsRecording(false); };
 
-  const handleSendAudioMessage = async (audioBlob) => {
-    setNotification({ type: 'info', message: `Uploading voice message...` });
+  const handleStopRecording = () => {
+    if (mediaRecorder?.state === 'recording') mediaRecorder.stop();
+    setIsRecording(false);
+  };
+
+  const handleSendAudioMessage = async (audioBlob, rawTranscript = '') => {
+    setNotification({ type: 'info', message: 'Uploading voice message...' });
     try {
       const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
       const fileName = `${Date.now()}_voice.webm`;
       const path = `uploads/chat/${chatRoomId}/${fileName}`;
       const downloadURL = await uploadFileToFirebase(audioBlob, path);
       const messagesRef = collection(db, 'chats', chatRoomId, 'messages');
+      const cleanTranscript = rawTranscript.trim() || 'Voice note (no speech transcript captured)';
       const messageData = {
-        type: 'audio', fileUrl: downloadURL, senderId: currentUser.uid, timestamp: new Date().toISOString(),
-        read: false, delivered: false,
+        type: 'audio',
+        fileUrl: downloadURL,
+        transcript: encryptMessage(cleanTranscript, chatRoomId),
+        senderId: currentUser.uid,
+        timestamp: new Date().toISOString(),
+        read: false,
+        delivered: false,
       };
       if (currentChatConfig?.disappearingMessages?.duration > 0) {
-        messageData.disappearAt = Timestamp.fromDate(new Date(Date.now() + currentChatConfig.disappearingMessages.duration));
+        messageData.disappearAt = Timestamp.fromDate(
+          new Date(Date.now() + currentChatConfig.disappearingMessages.duration)
+        );
       }
       await addDoc(messagesRef, messageData);
-      setNotification({ type: 'success', message: `Voice message sent!` });
+      setNotification({ type: 'success', message: 'Voice message sent!' });
     } catch (e) {
       setNotification({ type: 'error', message: `Voice Upload Failed: ${e.message}` });
     }
@@ -313,603 +584,1604 @@ const Dashboard = () => {
     setNotification({ type: 'info', message: 'Saving changes...' });
     try {
       let photoURL = currentUser.photoURL;
-      let newWallpaperURL = wallpaper; 
-      if (profilePicFile) photoURL = await uploadFileToFirebase(profilePicFile, `profile-pictures/${currentUser.uid}`);
-      if (wallpaperFile) newWallpaperURL = await uploadFileToFirebase(wallpaperFile, `wallpapers/${currentUser.uid}`);
-      
-      if (newDisplayName || photoURL !== currentUser.photoURL) {
-          await updateProfile(currentUser, { displayName: newDisplayName || currentUser.displayName, photoURL });
+      let newWallpaperURL = wallpaper;
+      if (profilePicFile) {
+        photoURL = await uploadFileToFirebase(profilePicFile, `profile-pictures/${currentUser.uid}`);
       }
-      await updateDoc(doc(db, 'users', currentUser.uid), {
-        displayName: newDisplayName || currentUser.displayName,
-        photoURL,
-        preferences: { wallpaper: newWallpaperURL, backupFrequency: selectedBackupFrequency, theme }
-      });
+      if (wallpaperFile) {
+        newWallpaperURL = await uploadFileToFirebase(wallpaperFile, `wallpapers/${currentUser.uid}`);
+      }
+
+      if (newDisplayName || photoURL !== currentUser.photoURL) {
+        await updateProfile(currentUser, {
+          displayName: newDisplayName || currentUser.displayName,
+          photoURL,
+        });
+      }
+      await setDoc(
+        doc(db, 'users', currentUser.uid),
+        {
+          displayName: newDisplayName || currentUser.displayName,
+          photoURL,
+          preferences: {
+            wallpaper: newWallpaperURL,
+            backupFrequency: selectedBackupFrequency,
+            scene: sceneKey,
+          },
+        },
+        { merge: true }
+      );
       setWallpaper(newWallpaperURL);
-      setUserPreferences({ wallpaper: newWallpaperURL, backupFrequency: selectedBackupFrequency, theme });
+      setUserPreferences({
+        wallpaper: newWallpaperURL,
+        backupFrequency: selectedBackupFrequency,
+        scene: sceneKey,
+      });
       setNotification({ type: 'success', message: 'Settings Saved!' });
-      
-      setIsProfileModalOpen(false); 
+      setIsProfileModalOpen(false);
     } catch (e) {
-      console.error(e);
       setNotification({ type: 'error', message: `Save failed: ${e.message}` });
-    } finally { setIsUpdatingProfile(false); }
+    } finally {
+      setIsUpdatingProfile(false);
+    }
   };
 
-  // --- ACTIONS ---
+  // --- MESSAGE ACTIONS ---
   const handleForwardMessage = async (targetUser) => {
     if (!messageToForward || !targetUser) return;
     const targetChatRoomId = [currentUser.uid, targetUser.uid].sort().join('_');
     const messagesRef = collection(db, 'chats', targetChatRoomId, 'messages');
     try {
       const forwardedMessage = {
-        ...messageToForward, senderId: currentUser.uid, timestamp: new Date().toISOString(),
-        read: false, delivered: false, edited: false, deleted: false, forwarded: true,
+        ...messageToForward,
+        senderId: currentUser.uid,
+        timestamp: new Date().toISOString(),
+        read: false,
+        delivered: false,
+        edited: false,
+        deleted: false,
+        forwarded: true,
       };
       delete forwardedMessage.id;
       const originalChatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
       if (forwardedMessage.type === 'text') {
-        const decrypted = decryptMessage(forwardedMessage.text, originalChatRoomId);
-        forwardedMessage.text = encryptMessage(decrypted, targetChatRoomId);
+        forwardedMessage.text = encryptMessage(
+          decryptMessage(forwardedMessage.text, originalChatRoomId),
+          targetChatRoomId
+        );
       }
       if (forwardedMessage.type === 'file' && forwardedMessage.fileName) {
-        const decrypted = decryptMessage(forwardedMessage.fileName, originalChatRoomId);
-        forwardedMessage.fileName = encryptMessage(decrypted, targetChatRoomId);
+        forwardedMessage.fileName = encryptMessage(
+          decryptMessage(forwardedMessage.fileName, originalChatRoomId),
+          targetChatRoomId
+        );
+      }
+      if (forwardedMessage.type === 'audio' && forwardedMessage.transcript) {
+        forwardedMessage.transcript = encryptMessage(
+          decryptMessage(forwardedMessage.transcript, originalChatRoomId),
+          targetChatRoomId
+        );
       }
       await addDoc(messagesRef, forwardedMessage);
       setNotification({ type: 'success', message: `Forwarded to ${targetUser.displayName}!` });
       setIsForwarding(false);
       setMessageToForward(null);
-    } catch (error) {
+    } catch {
       setNotification({ type: 'error', message: 'Failed to forward message.' });
     }
   };
 
-  const handleDeleteMessage = async (messageId) => {
-    if (!window.confirm('Delete message?')) return;
+  const handleConfirmDeleteMessage = async () => {
+    if (!messageToDelete || !selectedChatUser) return;
+    const messageId = messageToDelete.id;
+    setMessageToDelete(null);
     try {
       const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
-      const deletedText = encryptMessage("This message was deleted.", chatRoomId);
-      await updateDoc(doc(db, 'chats', chatRoomId, 'messages', messageId), { text: deletedText, type: 'text', deleted: true });
-    } catch (error) {
+      const deletedText = encryptMessage('This message was deleted.', chatRoomId);
+      await updateDoc(doc(db, 'chats', chatRoomId, 'messages', messageId), {
+        text: deletedText,
+        type: 'text',
+        deleted: true,
+      });
+      setNotification({ type: 'success', message: 'Message deleted.' });
+    } catch {
       setNotification({ type: 'error', message: 'Failed to delete.' });
     }
   };
 
-  // --- BACKUP ---
   const handleExportChat = () => {
-    if(!messages.length) { setNotification({ type: 'error', message: 'No messages to export.' }); return; }
-    const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(messages, null, 2));
+    if (!messages.length) {
+      setNotification({ type: 'error', message: 'No messages to export.' });
+      return;
+    }
+    const chatRoomId = selectedChatUser ? [currentUser.uid, selectedChatUser.uid].sort().join('_') : '';
+    const exported = messages.map((m) => ({
+      ...m,
+      text: m.type === 'text' && chatRoomId ? decryptMessage(m.text, chatRoomId) : m.text,
+    }));
+    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(exported, null, 2));
     const anchor = document.createElement('a');
     anchor.href = dataStr;
-    anchor.download = `chat_backup.json`;
+    anchor.download = `voxrelay-${selectedChatUser?.displayName || 'chat'}.json`;
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
     setNotification({ type: 'success', message: 'Chat exported!' });
   };
 
-  // --- DATA LOADING ---
+  // --- REALTIME USER & PREFERENCES LOADING ---
   useEffect(() => {
     if (!currentUser) return;
-    const fetchInitial = async () => {
-      const userSnap = await getDoc(doc(db, 'users', currentUser.uid));
-      if (userSnap.exists()) {
-        const data = userSnap.data();
+
+    const unsubSelf = onSnapshot(doc(db, 'users', currentUser.uid), (snap) => {
+      if (snap.exists()) {
+        const data = snap.data();
+        if (data.mood) setMyMood(data.mood);
+        if (typeof data.focusMode === 'boolean') setFocusMode(data.focusMode);
+        if (Array.isArray(data.savedContacts)) setSavedUids(data.savedContacts);
         if (data.preferences) {
-           setUserPreferences(data.preferences);
-           setWallpaper(data.preferences.wallpaper || '');
-           setTheme(data.preferences.theme || 'purple');
+          setUserPreferences(data.preferences);
+          if (data.preferences.wallpaper !== undefined) setWallpaper(data.preferences.wallpaper || '');
+          if (data.preferences.scene && SCENE_PALETTES[data.preferences.scene]) {
+            setSceneKey(data.preferences.scene);
+          }
+          if (data.preferences.backupFrequency) setSelectedBackupFrequency(data.preferences.backupFrequency);
         }
       }
-      const usersSnap = await getDocs(collection(db, 'users'));
-      const userList = usersSnap.docs.map(d => ({ ...d.data(), id: d.id })).filter(u => u.uid !== currentUser.uid);
-      setUsers(userList);
+    });
+
+    const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
+      const list = snap.docs
+        .map((d) => ({ ...d.data(), uid: d.data().uid || d.id, id: d.id }))
+        .filter((u) => u.uid !== currentUser.uid);
+      setUsers(list);
+      setSelectedChatUser((prev) => {
+        if (!prev) return prev;
+        return list.find((u) => u.uid === prev.uid) || prev;
+      });
+    });
+
+    return () => {
+      unsubSelf();
+      unsubUsers();
     };
-    fetchInitial();
   }, [currentUser]);
 
+  // --- CHAT MESSAGES LISTENER ---
   useEffect(() => {
-    if (!selectedChatUser) return;
+    if (!selectedChatUser || !currentUser) return;
     setLoadingChat(true);
+    setShowSummary(false);
     const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
     const q = query(collection(db, 'chats', chatRoomId, 'messages'), orderBy('timestamp'));
-    
+
     const unsub = onSnapshot(q, (snapshot) => {
-      const msgs = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const msgs = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
       const now = new Date();
-      // Filter expired messages
-      const filteredMsgs = msgs.filter(msg => {
-         if (msg.disappearAt) {
-            const exp = msg.disappearAt.toDate ? msg.disappearAt.toDate() : new Date(msg.disappearAt);
-            return exp > now;
-         }
-         return true;
+      const filteredMsgs = msgs.filter((msg) => {
+        if (msg.disappearAt) {
+          const exp = msg.disappearAt.toDate ? msg.disappearAt.toDate() : new Date(msg.disappearAt);
+          return exp > now;
+        }
+        return true;
       });
       setMessages(filteredMsgs);
       setLoadingChat(false);
-      
+
       const batch = writeBatch(db);
       let updates = false;
-      snapshot.docs.forEach(d => {
-         const m = d.data();
-         if(m.senderId === selectedChatUser.uid && !m.read) {
-            batch.update(d.ref, { read: true, readAt: new Date().toISOString() });
-            updates = true;
-         }
+      snapshot.docs.forEach((d) => {
+        const m = d.data();
+        if (m.senderId === selectedChatUser.uid && !m.read) {
+          batch.update(d.ref, { read: true, readAt: new Date().toISOString() });
+          updates = true;
+        }
       });
-      if(updates) batch.commit();
+      if (updates) batch.commit();
     });
     return () => unsub();
   }, [selectedChatUser, currentUser]);
 
   useEffect(() => {
-    if (!selectedChatUser) return;
+    if (!selectedChatUser || !currentUser) return;
     const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
     const unsub = onSnapshot(doc(db, 'chats', chatRoomId), (snap) => {
-       if(snap.exists()) {
-          const data = snap.data();
-          setCurrentChatConfig(data);
-          setIsRecipientTyping(data.typingStatus?.[selectedChatUser.uid] || false);
-       } else { setCurrentChatConfig(null); }
+      if (snap.exists()) {
+        const data = snap.data();
+        setCurrentChatConfig(data);
+        setIsRecipientTyping(data.typingStatus?.[selectedChatUser.uid] || false);
+      } else {
+        setCurrentChatConfig(null);
+      }
     });
     return () => unsub();
   }, [selectedChatUser, currentUser]);
 
-  const toggleDarkMode = () => setDarkMode(!darkMode);
-  
-  const filteredUsers = (users || []).filter(user => 
-    (user.displayName || '').toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const filteredUsers = useMemo(() => {
+    return (users || []).filter((user) => {
+      if (sideTab === 'online' && user.isOnline !== true) return false;
+      if (sideTab === 'saved' && !savedUids.includes(user.uid)) return false;
+      return (user.displayName || '').toLowerCase().includes(searchQuery.toLowerCase());
+    });
+  }, [users, sideTab, savedUids, searchQuery]);
 
-  if (!currentUser) return <div className="h-screen flex items-center justify-center bg-gray-900 text-white">Loading...</div>;
+  // Real dynamic Catch-Up Summary from actual messages
+  const threadSummary = useMemo(() => {
+    if (!selectedChatUser) return [];
+    const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+    const total = messages.length;
+    const voiceCount = messages.filter((m) => m.type === 'audio').length;
+    const fileCount = messages.filter((m) => m.type === 'file').length;
+    const urgentCount = messages.filter((m) => m.priority === 'urgent').length;
+    const last = messages[messages.length - 1];
+    let lastPreview = 'No messages yet.';
+    if (last) {
+      if (last.type === 'text') lastPreview = `"${decryptMessage(last.text, chatRoomId)}"`;
+      else if (last.type === 'audio') lastPreview = 'Voice note sent';
+      else lastPreview = 'Attachment shared';
+    }
+    return [
+      `${total} total messages (${voiceCount} voice notes, ${fileCount} files${urgentCount ? `, ${urgentCount} urgent` : ''}).`,
+      `Latest activity: ${lastPreview}`,
+      `${selectedChatUser.displayName || 'Contact'} mood: ${MOODS[selectedChatUser.mood]?.label || 'Mood: Chill'}.`,
+    ];
+  }, [messages, selectedChatUser, currentUser]);
 
-  // --- RENDER ---
+  if (!currentUser) {
+    return (
+      <div
+        className="h-screen flex items-center justify-center font-bold"
+        style={{ background: 'var(--shell-bg)', color: 'var(--text-main)' }}
+      >
+        Loading VoxRelay...
+      </div>
+    );
+  }
+
   return (
-    <div className={`flex flex-col h-screen transition-colors duration-300 bg-[var(--bg-chat)] text-[var(--text-primary)]`}>
-      
-      {/* GLOBAL CSS FOR HIDING SCROLLBARS */}
-      <style>{`
-        .no-scrollbar::-webkit-scrollbar { display: none; }
-        .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-      `}</style>
+    <div
+      className="h-screen flex flex-col overflow-hidden"
+      style={{ backgroundColor: 'var(--shell-bg)', color: 'var(--text-main)' }}
+    >
+      {/* TOP BAR */}
+      <header
+        className="px-4 sm:px-6 py-2.5 border-b-2 flex flex-wrap items-center justify-between gap-3 z-30 shrink-0"
+        style={{ borderColor: 'var(--border-line)', background: 'var(--panel-bg)' }}
+      >
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => setShowMoodPicker((s) => !s)}
+            title="Click to change your cartoon mood logo"
+            className="w-11 h-11 rounded-2xl toon-btn btn-acc flex items-center justify-center relative"
+          >
+            <div className="bob">
+              <MoodAvatar mood={myMood} />
+            </div>
+            <span
+              className="absolute -bottom-1 -right-1 px-1.5 rounded-full border text-[9px] font-black"
+              style={{
+                background: 'var(--btn-primary-bg)',
+                color: 'var(--btn-primary-text)',
+                borderColor: 'var(--border-line)',
+              }}
+            >
+              MOOD
+            </span>
+          </button>
 
-      {/* HEADER */}
-      <header className={`shadow-sm border-b z-10 ${darkMode ? 'border-gray-800' : 'border-gray-200'} bg-[var(--bg-sidebar)]`}>
-        <div className="px-4 py-3 flex justify-between items-center">
-          <div className="flex items-center space-x-3">
-             <div className="w-10 h-10 rounded-lg flex items-center justify-center text-white" style={{ backgroundColor: `var(--theme-color)` }}><MessageSquare /></div>
-             <h1 className="text-xl font-bold">SecureChat</h1>
+          <div>
+            <div className="flex items-center gap-2">
+              <h1 className="text-lg font-black tracking-tight">VoxRelay</h1>
+              <span
+                className="px-2.5 py-0.5 rounded-full text-xs font-black border-2"
+                style={{
+                  background: 'var(--btn-primary-bg)',
+                  color: 'var(--btn-primary-text)',
+                  borderColor: 'var(--border-line)',
+                }}
+              >
+                {MOODS[myMood]?.emoji} {MOODS[myMood]?.name}
+              </span>
+            </div>
+            <p className="text-xs font-medium hidden sm:block" style={{ color: 'var(--text-muted)' }}>
+              Active Scene: <strong>{wallpaper ? 'Custom Photo' : activeScene.name}</strong>
+            </p>
           </div>
-          <div className="flex items-center space-x-3">
-             <button onClick={toggleDarkMode} className="p-2.5 rounded-lg hover:bg-gray-800 dark:hover:bg-gray-700 transition-colors text-gray-500">
-               {darkMode ? <Sun size={20} /> : <Moon size={20} />}
-             </button>
-             <button onClick={handleLogout} className="flex items-center space-x-2 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors text-sm font-medium">
-                <LogOut size={16} /> <span>Logout</span>
-             </button>
-          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBlendIndex((i) => (i + 1) % BLEND_MODES.length)}
+            className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-sec"
+            title="Cycle background blend"
+          >
+            🎨 Blend: {activeBlend.name}
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleFocusMode}
+            className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-sec flex items-center gap-1.5"
+            title="Focus Mode quiets non-urgent alerts"
+          >
+            <span
+              className={`w-2.5 h-2.5 rounded-full border border-[#17172b] ${
+                focusMode ? 'bg-amber-400' : 'bg-emerald-400'
+              }`}
+            />
+            <span className="hidden sm:inline">{focusMode ? 'Focus Mode' : 'Available'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowOptionsBar((s) => !s)}
+            className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-sec flex items-center gap-1.5"
+          >
+            <Settings size={14} />
+            <span className="hidden sm:inline">Options</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setDarkMode((d) => !d)}
+            className="flex items-center gap-1 p-1 rounded-full toon-btn btn-sec"
+            title="Switch Light / Dark Mode"
+          >
+            <span
+              className="w-6 h-6 rounded-full flex items-center justify-center text-xs"
+              style={
+                !darkMode
+                  ? {
+                      background: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-text)',
+                      border: '1px solid var(--border-line)',
+                    }
+                  : {}
+              }
+            >
+              ☀️
+            </span>
+            <span
+              className="w-6 h-6 rounded-full flex items-center justify-center text-xs"
+              style={
+                darkMode
+                  ? {
+                      background: 'var(--btn-primary-bg)',
+                      color: 'var(--btn-primary-text)',
+                      border: '1px solid var(--border-line)',
+                    }
+                  : {}
+              }
+            >
+              🌙
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-danger-toon flex items-center gap-1.5"
+          >
+            <LogOut size={14} />
+            <span className="hidden md:inline">Sign Out</span>
+          </button>
         </div>
       </header>
 
-      <SignalingListener signalingUrl={process.env.REACT_APP_SIGNAL_URL || "https://signaling-server-ig4a.onrender.com"} enableSignalEncryption={true} onIncomingCall={handleIncomingCall} />
+      {/* MOOD PICKER DRAWER */}
+      <AnimatePresence>
+        {showMoodPicker && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="overflow-hidden border-b-2 z-20 shrink-0"
+            style={{ background: 'var(--panel-alt)', borderColor: 'var(--border-line)' }}
+          >
+            <div className="px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-black mono-tag">CHOOSE YOUR CARTOON MOOD LOGO:</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {Object.values(MOODS).map((m) => (
+                  <button
+                    key={m.key}
+                    type="button"
+                    onClick={() => handleMoodChange(m.key)}
+                    className={`px-2.5 py-1 rounded-xl text-xs font-black toon-btn ${
+                      myMood === m.key ? 'btn-prim' : 'btn-sec'
+                    }`}
+                  >
+                    {m.emoji} {m.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
+      {/* OPTIONS DRAWER */}
+      <AnimatePresence>
+        {showOptionsBar && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 'auto', opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            className="overflow-hidden border-b-2 z-20 shrink-0"
+            style={{ background: 'var(--panel-alt)', borderColor: 'var(--border-line)' }}
+          >
+            <div className="px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleSyncBackdrop}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-black toon-btn ${
+                    currentChatConfig?.sharedBackdrop ? 'btn-prim' : 'btn-sec'
+                  }`}
+                >
+                  Sync Backdrop: {currentChatConfig?.sharedBackdrop ? 'On' : 'Off'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportChat}
+                  className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-sec"
+                >
+                  Export Chat JSON
+                </button>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewDisplayName(currentUser.displayName || '');
+                  setWallpaperPreview(userPreferences.wallpaper || '');
+                  setIsProfileModalOpen(true);
+                  setShowOptionsBar(false);
+                }}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-black toon-btn btn-acc"
+              >
+                Edit Profile &amp; Custom Wallpaper
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <SignalingListener
+        signalingUrl={process.env.REACT_APP_SIGNAL_URL || 'http://localhost:5000'}
+        enableSignalEncryption={true}
+        onIncomingCall={handleIncomingCall}
+      />
+
+      {/* TOAST NOTIFICATION */}
       <AnimatePresence>
         {notification && (
-          <motion.div initial={{ y: -50, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -50, opacity: 0 }} 
-            className={`fixed top-24 right-4 z-50 px-6 py-4 rounded-xl shadow-2xl text-white font-medium flex items-center gap-3 ${notification.type === 'error' ? 'bg-red-500' : notification.type === 'info' ? 'bg-blue-500' : 'bg-emerald-500'}`}>
+          <motion.div
+            initial={{ y: -20, opacity: 0 }}
+            animate={{ y: 0, opacity: 1 }}
+            exit={{ y: -20, opacity: 0 }}
+            className="fixed top-20 right-4 z-50 px-4 py-2.5 rounded-xl border-2 text-xs font-black shadow-[4px_4px_0px_var(--ink)]"
+            style={{
+              background: notification.type === 'error' ? '#fb7185' : 'var(--btn-primary-bg)',
+              color: notification.type === 'error' ? '#ffffff' : 'var(--btn-primary-text)',
+              borderColor: 'var(--border-line)',
+            }}
+          >
             {notification.message}
           </motion.div>
         )}
       </AnimatePresence>
 
-      <div className="flex flex-1 overflow-hidden">
-        {/* SIDEBAR */}
-        <div className={`w-full md:w-80 flex flex-col border-r ${darkMode ? 'border-gray-800' : 'border-gray-200'} bg-[var(--bg-sidebar)] ${selectedChatUser ? 'hidden md:flex' : 'flex'}`}>
-           <div className="p-4 flex flex-col h-full">
-              <h2 className="text-xs font-bold uppercase tracking-wider mb-4 text-gray-500">Direct Messages</h2>
-              
-              <div className="relative mb-4">
-                 <Search className="absolute left-3 top-3 text-gray-400" size={18} />
-                 <input type="text" placeholder="Search users..." value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-                   className={`w-full pl-10 pr-4 py-2.5 rounded-lg border outline-none focus:ring-2 transition-all ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-gray-100 border-gray-200'}`} 
-                   style={{ borderColor: `var(--theme-color)` }} />
-              </div>
-              
-              {/* Added no-scrollbar class here */}
-              <div className="flex-1 overflow-y-auto space-y-1 no-scrollbar">
-                 {filteredUsers.map(user => (
-                    <div key={user.uid} onClick={() => setSelectedChatUser(user)}
-                      className={`flex items-center p-3 rounded-lg cursor-pointer transition-all ${selectedChatUser?.uid === user.uid ? 'text-white' : 'hover:bg-gray-100 dark:hover:bg-gray-800'}`}
-                      style={{ backgroundColor: selectedChatUser?.uid === user.uid ? `var(--theme-color)` : '' }}>
-                       <div className="w-10 h-10 rounded-full bg-gray-300 flex items-center justify-center overflow-hidden border border-gray-400">
-                          {user.photoURL ? <img src={user.photoURL} className="w-full h-full object-cover" /> : <User size={20} className="text-gray-600" />}
-                       </div>
-                       <div className="ml-3 flex-1 overflow-hidden">
-                          <p className="font-medium truncate">{user.displayName || "User"}</p>
-                       </div>
-                    </div>
-                 ))}
-              </div>
+      {/* MAIN SPLIT FLEX WORKSPACE */}
+      <div className="flex-1 flex overflow-hidden">
+        {/* LEFT SIDEBAR */}
+        <aside
+          className={`w-full md:w-80 shrink-0 border-r-2 flex flex-col ${
+            selectedChatUser ? 'hidden md:flex' : 'flex'
+          }`}
+          style={{ borderColor: 'var(--border-line)', background: 'var(--panel-bg)' }}
+        >
+          {/* Segmented Tabs */}
+          <div
+            className="grid grid-cols-3 border-b-2 text-xs font-black mono-tag shrink-0"
+            style={{ borderColor: 'var(--border-line)' }}
+          >
+            {[
+              { key: 'chats', label: 'CHATS' },
+              { key: 'online', label: 'ONLINE' },
+              { key: 'saved', label: 'SAVED' },
+            ].map((t, idx) => {
+              const active = sideTab === t.key;
+              return (
+                <button
+                  key={t.key}
+                  type="button"
+                  onClick={() => setSideTab(t.key)}
+                  className={`py-2.5 ${idx < 2 ? 'border-r-2' : ''}`}
+                  style={{
+                    borderColor: 'var(--border-line)',
+                    background: active ? 'var(--btn-primary-bg)' : 'var(--panel-bg)',
+                    color: active ? 'var(--btn-primary-text)' : 'var(--text-muted)',
+                  }}
+                >
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
 
-              <div className="mt-4 pt-4 border-t border-gray-800 dark:border-gray-700">
-                 <div onClick={() => { 
-                    setNewDisplayName(currentUser.displayName || ''); 
-                    setWallpaperPreview(userPreferences.wallpaper || '');
-                    setIsProfileModalOpen(true); 
-                 }} className="flex items-center cursor-pointer p-3 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors">
-                    <div className="w-10 h-10 rounded-full bg-gray-700 flex items-center justify-center overflow-hidden">
-                       {currentUser.photoURL ? <img src={currentUser.photoURL} className="w-full h-full object-cover" /> : <User className="text-gray-400" />}
-                    </div>
-                    <div className="ml-3">
-                       <p className="font-bold text-sm">My Profile</p>
-                       <p className="text-xs text-gray-500">Settings</p>
-                    </div>
-                 </div>
-              </div>
-           </div>
-        </div>
+          <div className="p-3.5 flex flex-col flex-1 overflow-hidden gap-3">
+            {/* Search */}
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 opacity-60" size={16} />
+              <input
+                type="text"
+                placeholder="Search friends..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 rounded-xl border-2 text-xs font-bold focus:outline-none"
+                style={{
+                  background: 'var(--panel-alt)',
+                  borderColor: 'var(--border-line)',
+                  color: 'var(--text-main)',
+                }}
+              />
+            </div>
 
-        {/* CHAT AREA */}
-        <div className={`flex-1 flex flex-col relative ${selectedChatUser ? 'flex' : 'hidden md:flex'} bg-[var(--bg-chat)]`}>
-           {!selectedChatUser ? (
-              <div className="flex-1 flex items-center justify-center flex-col text-gray-500">
-                 <p className="text-xl font-medium">Select a user to start messaging</p>
-              </div>
-           ) : (
-              <>
-                {/* Chat Header */}
-                <div className={`p-4 border-b flex justify-between items-center z-10 ${darkMode ? 'border-gray-800' : 'border-gray-200'} bg-[var(--bg-sidebar)]`}>
-                   <div className="flex items-center">
-                      <button onClick={() => setSelectedChatUser(null)} className="md:hidden mr-3 p-2 rounded-full hover:bg-gray-800"><ArrowLeft /></button>
-                      <div className="flex items-center gap-3">
-                         <div className="w-10 h-10 rounded-full bg-gray-700 overflow-hidden flex items-center justify-center border border-gray-500">
-                            {selectedChatUser.photoURL ? <img src={selectedChatUser.photoURL} className="w-full h-full object-cover" /> : <User size={24} className="text-gray-400" />}
-                         </div>
-                         <div>
-                            <h2 className="font-bold text-lg">{selectedChatUser.displayName}</h2>
-                            {selectedChatUser.isOnline === true && <span className="text-xs text-green-500 font-medium">● Online</span>}
-                         </div>
-                      </div>
-                   </div>
-                   <div className="flex items-center gap-3">
-                     <button onClick={() => setShowCallUI(true)} className="p-2 rounded-full hover:bg-gray-800 text-gray-400 hover:text-white transition-colors" title="Call">
-                        <PhoneCall size={20} />
-                     </button>
-                     <button onClick={() => setIsDisappearingModalOpen(true)} 
-                        className={`relative p-2 rounded-full transition-colors ${currentChatConfig?.disappearingMessages?.duration > 0 ? 'bg-purple-100' : 'text-gray-500 hover:bg-gray-800'}`} 
-                        style={{ color: currentChatConfig?.disappearingMessages?.duration > 0 ? `var(--theme-color)` : '' }} title="Disappearing Messages">
-                        <Clock size={20} />
-                        {currentChatConfig?.disappearingMessages?.duration > 0 && <span className="absolute top-1 right-1 w-2 h-2 rounded-full" style={{ backgroundColor: `var(--theme-color)` }}></span>}
-                     </button>
-                   </div>
-                </div>
+            {/* Contact List */}
+            <div className="flex-1 overflow-y-auto space-y-2 no-scrollbar pr-0.5">
+              {filteredUsers.length === 0 ? (
+                <p className="text-xs text-center py-8 font-semibold" style={{ color: 'var(--text-muted)' }}>
+                  No contacts found
+                </p>
+              ) : (
+                filteredUsers.map((user) => {
+                  const isActive = selectedChatUser?.uid === user.uid;
+                  const isSaved = savedUids.includes(user.uid);
+                  const uMood = MOODS[user.mood] || MOODS.chill;
+                  return (
+                    <div
+                      key={user.uid}
+                      onClick={() => setSelectedChatUser(user)}
+                      className={`p-2.5 rounded-xl toon-btn ${
+                        isActive ? 'btn-prim' : 'btn-sec'
+                      } flex items-center gap-3`}
+                    >
+                      <ContactAvatar user={user} size="md" showStatus={true} />
 
-                {/* Messages List - Added no-scrollbar class here */}
-                <div className="flex-1 overflow-y-auto p-4 space-y-4 relative no-scrollbar" 
-                     style={{ 
-                       backgroundImage: wallpaper ? `url(${wallpaper})` : 'none', 
-                       backgroundSize: 'cover', 
-                       backgroundPosition: 'center',
-                     }}>
-                   {wallpaper && <div className="absolute inset-0 pointer-events-none sticky top-0 h-full w-full"></div>}
-
-                   <div className="relative z-0 flex flex-col justify-end min-h-full pb-4">
-                     {loadingChat ? (
-                        <div className="flex justify-center p-4"><p className="text-gray-500">Loading messages...</p></div>
-                     ) : (
-                        (messages || []).map((msg, idx) => {
-                           const isMe = msg.senderId === currentUser.uid;
-                           const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
-                           const text = msg.type === 'text' ? decryptMessage(msg.text, chatRoomId) : '';
-                           
-                           return (
-                              <motion.div initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} key={msg.id} 
-                                 className={`flex w-full group mb-2 ${isMe ? 'justify-end' : 'justify-start'}`}>
-                                 
-                                 <div className={`flex items-end gap-2 max-w-[85%] ${isMe ? 'flex-row-reverse' : 'flex-row'}`}>
-                                    
-                                    {/* Message Bubble */}
-                                    <div className={`p-3.5 shadow-sm relative rounded-2xl border ${isMe ? 'rounded-tr-sm text-white' : 'rounded-tl-sm bg-[var(--bubble-other)]'}`}
-                                         style={{ 
-                                            background: isMe ? (darkMode ? 'var(--bubble-me-dark)' : 'var(--bubble-me-light)') : undefined,
-                                            borderColor: `var(--theme-color)`
-                                         }}>
-                                       
-                                       {msg.replyTo && (
-                                          <div className={`text-xs mb-2 p-2 rounded-lg border-l-4 ${isMe ? 'bg-black/20 border-white/50' : 'bg-gray-700/50'}`} style={{ borderColor: isMe ? '' : `var(--theme-color)` }}>
-                                             <span className="font-bold opacity-90">{msg.replyTo.senderName}</span>
-                                             <p className="truncate opacity-80">{msg.replyTo.fileType ? 'Attachment' : 'Message'}</p>
-                                          </div>
-                                       )}
-
-                                       {msg.type === 'text' && <p className="text-[15px] leading-relaxed break-words">{text}</p>}
-                                       
-                                       {msg.type === 'file' && msg.fileType?.startsWith('image/') && (
-                                          <img src={msg.fileUrl} onClick={() => setViewingMessage(msg)} className="rounded-xl max-h-72 w-full object-cover cursor-pointer hover:opacity-95 transition-opacity" />
-                                       )}
-                                       
-                                       {msg.type === 'file' && !msg.fileType?.startsWith('image/') && (
-                                          <div className={`flex items-center gap-3 p-3 rounded-xl ${isMe ? 'bg-black/20' : 'bg-gray-700/50'}`}>
-                                             <File size={24} />
-                                             <div className="overflow-hidden flex-1">
-                                                <p className="truncate text-sm font-medium">{decryptMessage(msg.fileName, chatRoomId)}</p>
-                                                {msg.allowDownload !== false && (
-                                                   <button onClick={() => window.open(msg.fileUrl, '_blank')} className="text-xs underline opacity-80 hover:opacity-100 mt-0.5">Download</button>
-                                                )}
-                                             </div>
-                                          </div>
-                                       )}
-
-                                       {msg.type === 'audio' && (
-                                          <audio src={msg.fileUrl} controls className="h-8 w-60 mt-1 mb-1" />
-                                       )}
-
-                                       <div className={`text-[10px] mt-1.5 flex justify-end items-center space-x-1 ${isMe ? 'text-purple-100' : 'text-gray-500'}`}>
-                                          <span>{new Date(msg.timestamp).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</span>
-                                          {isMe && (msg.read ? <CheckCheck size={14} /> : <Check size={14} />)}
-                                       </div>
-                                    </div>
-
-                                    {/* Action Buttons */}
-                                    <div className="opacity-0 group-hover:opacity-100 transition-opacity flex flex-col gap-1 mb-1">
-                                       {(msg.allowForward !== false) && (
-                                          <button onClick={() => { setMessageToForward(msg); setIsForwarding(true); }} className="p-1.5 rounded-full bg-gray-700/50 hover:bg-gray-600 text-gray-300 hover:text-white transition-colors" title="Forward">
-                                             <Share size={14} />
-                                          </button>
-                                       )}
-                                       {isMe && (
-                                          <button onClick={() => handleDeleteMessage(msg.id)} className="p-1.5 rounded-full bg-gray-700/50 hover:bg-red-900/50 text-gray-400 hover:text-red-400 transition-colors" title="Delete">
-                                             <Trash2 size={14} />
-                                          </button>
-                                       )}
-                                    </div>
-
-                                 </div>
-                              </motion.div>
-                           )
-                        })
-                     )}
-                     <div ref={messagesEndRef} />
-                   </div>
-                </div>
-
-                {/* Input Area */}
-                <div className={`p-4 border-t ${darkMode ? 'border-gray-800' : 'border-gray-200'} bg-[var(--bg-sidebar)]`}>
-                   {replyingTo && (
-                     <div className="flex justify-between items-center text-sm p-3 bg-gray-800/50 rounded-xl mb-3 border-l-4" style={{ borderColor: `var(--theme-color)` }}>
-                        <div>
-                           <span className="font-bold text-xs" style={{ color: `var(--theme-color)` }}>Replying to {replyingTo.senderName}</span>
-                           <p className="text-xs opacity-70 truncate max-w-xs text-gray-300">Message...</p>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-black truncate">{user.displayName || 'User'}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => handleToggleSaveContact(user.uid, e)}
+                            title={isSaved ? 'Remove from Saved' : 'Pin to Saved'}
+                            className="opacity-70 hover:opacity-100 shrink-0"
+                          >
+                            <Star size={13} fill={isSaved ? 'currentColor' : 'none'} />
+                          </button>
                         </div>
-                        <button onClick={() => setReplyingTo(null)} className="p-1 rounded-full hover:bg-gray-700"><X size={14} className="text-gray-400"/></button>
-                     </div>
-                   )}
-                   
-                   <form onSubmit={handleSendMessage} className="flex items-end gap-3">
-                     <input type="file" ref={fileInputRef} className="hidden" onChange={handleFileSelect} />
-                     <button type="button" onClick={() => fileInputRef.current.click()} className="p-3 rounded-full hover:bg-gray-800 text-gray-400 transition-colors" style={{ color: `var(--theme-color)` }}>
-                        <Paperclip size={22} />
-                     </button>
-                     
-                     <div className={`flex-1 rounded-2xl border flex items-center transition-all focus-within:ring-2 ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-gray-100 border-gray-200'}`} style={{ borderColor: `var(--theme-color)` }}>
-                        <textarea ref={textareaRef} value={newMessage} onChange={e => setNewMessage(e.target.value)}
-                          onKeyDown={e => { if(e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleSendMessage(e); } }}
-                          placeholder={isRecording ? "Recording audio..." : "Type a message..."}
-                          className={`flex-1 bg-transparent border-none focus:ring-0 p-3 max-h-32 resize-none ${darkMode ? 'text-white placeholder-gray-500' : 'text-gray-900'}`}
-                          rows={1}
-                          disabled={isRecording}
-                        />
-                     </div>
+                        <p className="text-xs truncate opacity-80">
+                          {uMood.name} · {user.isOnline ? 'Online' : 'Offline'}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
 
-                     {newMessage.trim() ? (
-                        <button type="submit" className="p-3 text-white rounded-xl shadow-lg transition-all transform hover:scale-105" style={{ backgroundColor: `var(--theme-color)` }}>
-                           <Send size={22} />
-                        </button>
-                     ) : (
-                        <button type="button" onClick={isRecording ? handleStopRecording : handleStartRecording} 
-                          className={`p-3 rounded-xl text-white shadow-lg transition-all transform hover:scale-105 ${isRecording ? 'bg-red-500 animate-pulse' : ''}`}
-                          style={{ backgroundColor: isRecording ? '' : `var(--theme-color)` }}>
-                          {isRecording ? <Square size={22} /> : <Mic size={22} />}
-                        </button>
-                     )}
-                   </form>
+            {/* Scene & App Theme Picker */}
+            <div
+              className="p-2.5 rounded-xl border-2 space-y-2 shrink-0"
+              style={{ background: 'var(--panel-alt)', borderColor: 'var(--border-line)' }}
+            >
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-black mono-tag">SCENE &amp; APP THEME</span>
+                <span className="text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                  {activeScene.short}
+                </span>
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {Object.values(SCENE_PALETTES).map((s) => (
+                  <button
+                    key={s.key}
+                    type="button"
+                    onClick={() => handleSelectScene(s.key)}
+                    title={s.name}
+                    className="h-10 rounded-lg border-2 bg-cover bg-center transition-transform hover:scale-105"
+                    style={{
+                      backgroundImage: `url(${s.url})`,
+                      borderColor:
+                        effectiveSceneKey === s.key && !wallpaper
+                          ? 'var(--btn-primary-bg)'
+                          : 'var(--border-line)',
+                      transform: effectiveSceneKey === s.key && !wallpaper ? 'scale(1.04)' : 'scale(1)',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        {/* RIGHT: FULL-BLEED HORIZONTAL SCENIC CHAT STAGE */}
+        <main
+          className={`flex-1 flex flex-col chat-scenic min-w-0 ${
+            selectedChatUser ? 'flex' : 'hidden md:flex'
+          }`}
+        >
+          <div className="chat-scenic-blend" />
+
+          {!selectedChatUser ? (
+            <div className="relative z-10 flex-1 flex items-center justify-center p-6">
+              <div
+                className="toon-card rounded-2xl p-8 max-w-sm text-center space-y-3"
+                style={{ background: 'var(--panel-glass)' }}
+              >
+                <div className="w-14 h-14 rounded-2xl toon-btn btn-prim mx-auto flex items-center justify-center">
+                  <MoodAvatar mood={myMood} className="w-9 h-9" />
                 </div>
-              </>
-           )}
-        </div>
+                <h2 className="text-lg font-black">Pick a friend to start chatting</h2>
+                <p className="text-xs font-medium leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+                  Switch scenes anytime in the sidebar—the entire app adapts automatically to match your backdrop.
+                </p>
+              </div>
+            </div>
+          ) : (
+            <>
+              {/* Frosted Chat Header */}
+              <div
+                className="relative z-20 px-4 sm:px-6 py-3 border-b-2 flex flex-wrap items-center justify-between gap-2 backdrop-blur-md"
+                style={{ borderColor: 'var(--border-line)', background: 'var(--panel-glass)' }}
+              >
+                <div className="flex items-center gap-3 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedChatUser(null)}
+                    className="md:hidden p-2 rounded-xl toon-btn btn-sec"
+                    aria-label="Back to contacts"
+                  >
+                    <ArrowLeft size={16} />
+                  </button>
+
+                  <ContactAvatar user={selectedChatUser} size="md" showStatus={true} />
+
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-base font-black truncate">{selectedChatUser.displayName}</h2>
+                      <span
+                        className={`px-2 py-0.5 rounded-full border-2 text-xs font-black ${
+                          selectedChatUser.isOnline ? 'bg-emerald-400 text-[#052e16]' : 'bg-slate-300 text-slate-800'
+                        }`}
+                        style={{ borderColor: 'var(--border-line)' }}
+                      >
+                        {selectedChatUser.isOnline ? 'Online' : 'Offline'}
+                      </span>
+                    </div>
+                    <p className="text-xs font-semibold truncate" style={{ color: 'var(--text-muted)' }}>
+                      {(MOODS[selectedChatUser.mood] || MOODS.chill).emoji}{' '}
+                      {(MOODS[selectedChatUser.mood] || MOODS.chill).label}
+                      {selectedChatUser.focusMode ? ' · 🌙 Focus Mode' : ''}
+                      {isRecipientTyping ? ' • typing...' : ''}
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowSummary((s) => !s)}
+                    className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-acc flex items-center gap-1"
+                  >
+                    <Sparkles size={13} />
+                    <span>Catch Up</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCallInitialVideo(false);
+                      setShowCallUI(true);
+                    }}
+                    className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-sec flex items-center gap-1.5"
+                  >
+                    <PhoneCall size={14} />
+                    <span className="hidden sm:inline">Audio</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCallInitialVideo(true);
+                      setShowCallUI(true);
+                    }}
+                    className="px-3 py-1.5 rounded-xl text-xs font-black toon-btn btn-prim flex items-center gap-1.5"
+                  >
+                    <Video size={14} />
+                    <span className="hidden sm:inline">Video Call</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsDisappearingModalOpen(true)}
+                    className={`p-2 rounded-xl toon-btn ${
+                      currentChatConfig?.disappearingMessages?.duration > 0 ? 'btn-prim' : 'btn-sec'
+                    }`}
+                    title="Disappearing Messages"
+                  >
+                    <Clock size={15} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Messages Stream */}
+              <div className="flex-1 px-4 sm:px-6 py-4 space-y-3 overflow-y-auto relative z-10 no-scrollbar">
+                {/* Dynamic Thread Catch-Up Card */}
+                {showSummary && (
+                  <div
+                    className="p-3.5 rounded-2xl border-2 shadow-[3px_3px_0px_var(--ink)] text-xs space-y-1.5"
+                    style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-line)' }}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-black">✨ Thread Catch-Up</span>
+                      <button type="button" onClick={() => setShowSummary(false)} className="font-bold">
+                        ✕
+                      </button>
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 font-medium" style={{ color: 'var(--text-muted)' }}>
+                      {threadSummary.map((line, i) => (
+                        <li key={i}>{line}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                <div className="flex justify-center">
+                  <span
+                    className="px-3.5 py-0.5 rounded-full border-2 text-xs font-black shadow-[2px_2px_0px_var(--ink)]"
+                    style={{
+                      background: 'var(--panel-bg)',
+                      borderColor: 'var(--border-line)',
+                      color: 'var(--text-main)',
+                    }}
+                  >
+                    Today
+                  </span>
+                </div>
+
+                {loadingChat ? (
+                  <div className="flex justify-center p-6">
+                    <span
+                      className="px-4 py-2 rounded-xl border-2 text-xs font-bold"
+                      style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-line)' }}
+                    >
+                      Loading messages...
+                    </span>
+                  </div>
+                ) : (
+                  (messages || []).map((msg) => {
+                    const isMe = msg.senderId === currentUser.uid;
+                    const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+                    const text = msg.type === 'text' ? decryptMessage(msg.text, chatRoomId) : '';
+                    const voiceTranscript =
+                      msg.type === 'audio' && msg.transcript
+                        ? decryptMessage(msg.transcript, chatRoomId)
+                        : '';
+                    const isTranscriptOpen = Boolean(openTranscripts[msg.id]);
+
+                    return (
+                      <motion.div
+                        initial={{ opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{ duration: 0.16 }}
+                        key={msg.id}
+                        className={`flex w-full group ${isMe ? 'justify-end' : 'justify-start'}`}
+                      >
+                        <div
+                          className={`flex items-end gap-2 max-w-[82%] sm:max-w-[72%] ${
+                            isMe ? 'flex-row-reverse' : 'flex-row'
+                          }`}
+                        >
+                          {/* Bubble */}
+                          <div
+                            className={`px-4 py-2.5 rounded-2xl border-2 shadow-[3px_3px_0px_var(--ink)] text-sm space-y-1.5 ${
+                              isMe ? 'rounded-br-sm' : 'rounded-bl-sm'
+                            }`}
+                            style={{
+                              background: isMe ? 'var(--bubble-out)' : 'var(--bubble-in)',
+                              color: isMe ? 'var(--bubble-out-text)' : 'var(--bubble-in-text)',
+                              borderColor: 'var(--border-line)',
+                            }}
+                          >
+                            {msg.priority === 'urgent' && (
+                              <span className="inline-block px-2 py-0.5 rounded-full bg-[#fb7185] text-white border border-[#17172b] text-[10px] font-black">
+                                ⚡ URGENT PING
+                              </span>
+                            )}
+                            {msg.priority === 'gentle' && (
+                              <span className="inline-block px-2 py-0.5 rounded-full bg-white/85 text-[#17172b] border border-[#17172b] text-[10px] font-black">
+                                🍃 GENTLE
+                              </span>
+                            )}
+
+                            {msg.replyTo && (
+                              <div
+                                className="px-2.5 py-1.5 rounded-xl border text-xs"
+                                style={{
+                                  background: 'var(--panel-alt)',
+                                  borderColor: 'var(--border-line)',
+                                  color: 'var(--text-main)',
+                                }}
+                              >
+                                <span className="font-black">{msg.replyTo.senderName}</span>
+                                <p className="truncate opacity-75">
+                                  {msg.replyTo.fileType ? 'Attachment' : 'Message'}
+                                </p>
+                              </div>
+                            )}
+
+                            {msg.type === 'text' && msg.whisper && !isMe && whisperTimers[msg.id] === undefined && !msg.deleted ? (
+                              <button
+                                type="button"
+                                onClick={() => handleRevealWhisper(msg)}
+                                className="px-3 py-2 rounded-xl border-2 text-xs font-black flex items-center gap-2 toon-btn btn-acc"
+                              >
+                                <span>🤫</span>
+                                <span>Tap to peek whisper (burns in 15s)</span>
+                              </button>
+                            ) : msg.type === 'text' ? (
+                              <div className="space-y-1">
+                                {msg.whisper && !msg.deleted && (
+                                  <span className="inline-block px-2 py-0.5 rounded-full border border-[#17172b] bg-white/85 text-[#17172b] text-[10px] font-black">
+                                    🤫 {whisperTimers[msg.id] !== undefined ? `Burns in ${whisperTimers[msg.id]}s` : 'Whisper (15s burn)'}
+                                  </span>
+                                )}
+                                <p className="font-semibold leading-relaxed break-words whitespace-pre-wrap">{text}</p>
+                              </div>
+                            ) : null}
+
+                            {msg.type === 'file' && msg.fileType?.startsWith('image/') && (
+                              <img
+                                src={msg.fileUrl}
+                                alt="Shared attachment"
+                                onClick={() => setViewingMessage(msg)}
+                                className="rounded-xl max-h-72 w-full object-cover cursor-pointer border-2"
+                                style={{ borderColor: 'var(--border-line)' }}
+                              />
+                            )}
+
+                            {msg.type === 'file' && !msg.fileType?.startsWith('image/') && (
+                              <div
+                                className="flex items-center gap-3 p-2.5 rounded-xl border"
+                                style={{ background: 'var(--panel-alt)', borderColor: 'var(--border-line)' }}
+                              >
+                                <File size={20} className="shrink-0" />
+                                <div className="overflow-hidden flex-1">
+                                  <p className="truncate text-xs font-black">
+                                    {decryptMessage(msg.fileName, chatRoomId)}
+                                  </p>
+                                  <div className="flex items-center gap-2 mt-0.5 text-xs opacity-75">
+                                    {msg.fileSize && <span>{formatFileSize(msg.fileSize)}</span>}
+                                    {msg.allowDownload !== false && (
+                                      <button
+                                        type="button"
+                                        onClick={() => window.open(msg.fileUrl, '_blank')}
+                                        className="underline font-bold inline-flex items-center gap-1"
+                                      >
+                                        <Download size={11} /> Download
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+
+                            {msg.type === 'audio' && (
+                              <div className="space-y-2">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <audio src={msg.fileUrl} controls className="h-8 w-52 sm:w-60" />
+                                  {voiceTranscript && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setOpenTranscripts((prev) => ({ ...prev, [msg.id]: !prev[msg.id] }))
+                                      }
+                                      className="px-2 py-1 rounded-lg text-[11px] font-black toon-btn btn-sec inline-flex items-center gap-1"
+                                    >
+                                      <FileText size={11} />
+                                      <span>Transcript</span>
+                                    </button>
+                                  )}
+                                </div>
+                                {voiceTranscript && isTranscriptOpen && (
+                                  <p
+                                    className="px-2.5 py-1.5 rounded-xl border text-xs font-medium"
+                                    style={{
+                                      background: 'var(--panel-alt)',
+                                      borderColor: 'var(--border-line)',
+                                      color: 'var(--text-main)',
+                                    }}
+                                  >
+                                    “{voiceTranscript}”
+                                  </p>
+                                )}
+                              </div>
+                            )}
+
+                            {msg.reactions && Object.keys(msg.reactions).length > 0 && (
+                              <div className="flex flex-wrap gap-1 pt-0.5">
+                                {Object.entries(msg.reactions).map(([em, uids]) => {
+                                  const reacted = Array.isArray(uids) && uids.includes(currentUser.uid);
+                                  return (
+                                    <button
+                                      key={em}
+                                      type="button"
+                                      onClick={() => handleToggleReaction(msg, em)}
+                                      className="px-1.5 py-0.5 rounded-full border border-[#17172b] text-[11px] font-black"
+                                      style={{
+                                        background: reacted ? 'var(--btn-primary-bg)' : 'var(--panel-alt)',
+                                        color: reacted ? 'var(--btn-primary-text)' : 'var(--text-main)',
+                                      }}
+                                    >
+                                      {em} {uids.length}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            <div className="text-[11px] font-bold opacity-75 tabular-nums flex justify-end items-center gap-1">
+                              <span>
+                                {new Date(msg.timestamp).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                              {isMe && (msg.read ? <CheckCheck size={13} /> : <Check size={13} />)}
+                            </div>
+                          </div>
+
+                          {/* Hover Actions + Quick Reaction Strip */}
+                          <div className="opacity-0 group-hover:opacity-100 transition-opacity flex flex-col gap-1 mb-1">
+                            <div className="flex items-center gap-0.5 p-0.5 rounded-lg border-2" style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-line)' }}>
+                              {['🔥', '👍', '❤️', '😂'].map((em) => (
+                                <button
+                                  key={em}
+                                  type="button"
+                                  onClick={() => handleToggleReaction(msg, em)}
+                                  className="w-5 h-5 text-xs hover:scale-125 transition-transform"
+                                  title={`React ${em}`}
+                                >
+                                  {em}
+                                </button>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setReplyingTo({
+                                  id: msg.id,
+                                  senderId: msg.senderId,
+                                  senderName: isMe ? 'You' : selectedChatUser.displayName,
+                                  fileType: msg.fileType || null,
+                                  text: msg.text || null,
+                                })
+                              }
+                              className="p-1.5 rounded-lg toon-btn btn-sec"
+                              title="Reply"
+                            >
+                              <CornerUpLeft size={12} />
+                            </button>
+                            {msg.allowForward !== false && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setMessageToForward(msg);
+                                  setIsForwarding(true);
+                                }}
+                                className="p-1.5 rounded-lg toon-btn btn-sec"
+                                title="Forward"
+                              >
+                                <Share size={12} />
+                              </button>
+                            )}
+                            {isMe && (
+                              <button
+                                type="button"
+                                onClick={() => setMessageToDelete(msg)}
+                                className="p-1.5 rounded-lg toon-btn btn-danger-toon"
+                                title="Delete"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </motion.div>
+                    );
+                  })
+                )}
+                <div ref={messagesEndRef} />
+              </div>
+
+              {/* Frosted Composer Dock */}
+              <div
+                className="relative z-20 px-4 sm:px-6 py-3 border-t-2 space-y-2 backdrop-blur-md"
+                style={{ borderColor: 'var(--border-line)', background: 'var(--panel-glass)' }}
+              >
+                {replyingTo && (
+                  <div
+                    className="flex justify-between items-center px-3 py-2 rounded-xl border-2 text-xs"
+                    style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-line)' }}
+                  >
+                    <div>
+                      <span className="font-black">Replying to {replyingTo.senderName}</span>
+                      <p className="opacity-70 truncate max-w-xs">Message</p>
+                    </div>
+                    <button type="button" onClick={() => setReplyingTo(null)} className="p-1 font-black">
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {showEmojiBar && (
+                  <div
+                    className="flex flex-wrap items-center gap-1.5 p-2 rounded-xl border-2"
+                    style={{ background: 'var(--panel-bg)', borderColor: 'var(--border-line)' }}
+                  >
+                    {['😂', '🔥', '❤️', '🙌', '🥳', '✨', '👍', '🤯', '😴', '🎮', '☕', '🚀'].map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => handleTypingChange(newMessage + em)}
+                        className="w-8 h-8 rounded-lg hover:scale-110 transition-transform text-base flex items-center justify-center"
+                        style={{ background: 'var(--panel-alt)' }}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-xs font-black" style={{ color: 'var(--text-muted)' }}>
+                      Delivery:
+                    </span>
+                    {[
+                      { key: 'normal', label: '💬 Normal' },
+                      { key: 'gentle', label: '🍃 Gentle' },
+                      { key: 'urgent', label: '⚡ Urgent' },
+                    ].map((p) => (
+                      <button
+                        key={p.key}
+                        type="button"
+                        onClick={() => setDeliveryPriority(p.key)}
+                        className="px-2.5 py-0.5 rounded-full text-xs font-black border"
+                        style={{
+                          borderColor: 'var(--border-line)',
+                          background: deliveryPriority === p.key ? 'var(--btn-primary-bg)' : 'var(--panel-bg)',
+                          color: deliveryPriority === p.key ? 'var(--btn-primary-text)' : 'var(--text-main)',
+                        }}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => setIsWhisper((w) => !w)}
+                      className="px-2.5 py-0.5 rounded-full text-xs font-black border"
+                      style={{
+                        borderColor: 'var(--border-line)',
+                        background: isWhisper ? 'var(--btn-acc-bg)' : 'var(--panel-bg)',
+                        color: isWhisper ? 'var(--btn-acc-text)' : 'var(--text-main)',
+                      }}
+                      title="Recipient taps to peek; burns 15 seconds after opening"
+                    >
+                      🤫 Whisper (15s)
+                    </button>
+                  </div>
+                  <span className="text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                    Timer:{' '}
+                    {currentChatConfig?.disappearingMessages?.duration === 86400000
+                      ? '24h'
+                      : currentChatConfig?.disappearingMessages?.duration === 604800000
+                      ? '7d'
+                      : 'Off'}
+                  </span>
+                </div>
+
+                <form onSubmit={handleSendMessage} className="flex items-end gap-2">
+                  <input type="file" ref={fileInputRef} className="hidden" onChange={handleFileSelect} />
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current.click()}
+                    aria-label="Attach file"
+                    className="w-10 h-10 rounded-xl toon-btn btn-sec flex items-center justify-center shrink-0"
+                  >
+                    <Paperclip size={18} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowEmojiBar((s) => !s)}
+                    aria-label="Insert emoji"
+                    className="w-10 h-10 rounded-xl toon-btn btn-sec flex items-center justify-center shrink-0 text-base"
+                  >
+                    😊
+                  </button>
+
+                  <textarea
+                    ref={textareaRef}
+                    value={newMessage}
+                    onChange={(e) => handleTypingChange(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        handleSendMessage(e);
+                      }
+                    }}
+                    placeholder={isRecording ? 'Recording voice note & transcript...' : 'Write a message...'}
+                    className="flex-1 px-4 py-2.5 rounded-xl border-2 text-sm font-semibold max-h-32 resize-none focus:outline-none"
+                    style={{
+                      background: 'var(--panel-bg)',
+                      borderColor: 'var(--border-line)',
+                      color: 'var(--text-main)',
+                    }}
+                    rows={1}
+                    disabled={isRecording}
+                  />
+
+                  {newMessage.trim() ? (
+                    <button
+                      type="submit"
+                      aria-label="Send message"
+                      className="px-4 py-2.5 rounded-xl text-xs font-black toon-btn btn-prim flex items-center gap-1.5 shrink-0"
+                    >
+                      <Send size={16} />
+                      <span>Send</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={isRecording ? handleStopRecording : handleStartRecording}
+                      aria-label={isRecording ? 'Stop recording' : 'Record voice note'}
+                      className={`w-10 h-10 rounded-xl toon-btn flex items-center justify-center shrink-0 ${
+                        isRecording ? 'btn-danger-toon animate-pulse' : 'btn-prim'
+                      }`}
+                    >
+                      {isRecording ? <Square size={18} /> : <Mic size={18} />}
+                    </button>
+                  )}
+                </form>
+              </div>
+            </>
+          )}
+        </main>
       </div>
 
-      {/* --- SETTINGS MODAL (Updated) --- */}
+      {/* --- PROFILE & CUSTOM WALLPAPER SETTINGS MODAL --- */}
       <AnimatePresence>
-         {isProfileModalOpen && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-               {/* Added no-scrollbar to main modal container too if desired, but kept internal scroll */}
-               <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }} 
-                  className={`w-full max-w-md rounded-2xl shadow-2xl border flex flex-col max-h-[85vh] overflow-hidden ${darkMode ? 'bg-gray-900 border-gray-800' : 'bg-white border-gray-200'}`}>
-                  
-                  {/* HEADER (Sticky) */}
-                  <div className="flex justify-between items-center p-6 border-b shrink-0 dark:border-gray-800">
-                     <h2 className="text-xl font-bold">Settings</h2>
-                     <button onClick={() => setIsProfileModalOpen(false)} className="p-2 rounded-full hover:bg-gray-800 dark:hover:bg-gray-700 transition-colors">
-                       <X className="w-6 h-6" />
-                     </button>
+        {isProfileModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-md toon-card rounded-2xl flex flex-col max-h-[85vh] overflow-hidden"
+            >
+              <div
+                className="flex justify-between items-center px-6 py-4 border-b-2 shrink-0"
+                style={{ borderColor: 'var(--border-line)' }}
+              >
+                <h2 className="text-lg font-black">Profile &amp; Preferences</h2>
+                <button
+                  type="button"
+                  onClick={() => setIsProfileModalOpen(false)}
+                  className="p-1.5 rounded-xl toon-btn btn-sec"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-6 no-scrollbar">
+                <form id="settings-form" onSubmit={handleProfileUpdate} className="space-y-5">
+                  <div className="flex justify-center">
+                    <div
+                      onClick={() => profilePicInputRef.current.click()}
+                      className="relative w-24 h-24 rounded-2xl cursor-pointer overflow-hidden group border-2 flex items-center justify-center"
+                      style={{ background: 'var(--panel-alt)', borderColor: 'var(--border-line)' }}
+                    >
+                      {profilePicPreview || currentUser.photoURL ? (
+                        <img
+                          src={profilePicPreview || currentUser.photoURL}
+                          alt="Avatar"
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <MoodAvatar mood={myMood} className="w-14 h-14" />
+                      )}
+                      <div className="absolute inset-0 bg-black/50 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                        <Camera className="text-white w-7 h-7" />
+                      </div>
+                    </div>
+                    <input
+                      type="file"
+                      ref={profilePicInputRef}
+                      className="hidden"
+                      accept="image/*"
+                      onChange={(e) => {
+                        if (e.target.files[0]) {
+                          setProfilePicFile(e.target.files[0]);
+                          setProfilePicPreview(URL.createObjectURL(e.target.files[0]));
+                        }
+                      }}
+                    />
                   </div>
 
-                  {/* FORM BODY (Scrollable with hidden scrollbar for cleaner look) */}
-                  <div className="flex-1 overflow-y-auto p-6 no-scrollbar">
-                     <form id="settings-form" onSubmit={handleProfileUpdate} className="space-y-6">
-                        <div className="flex justify-center">
-                           <div onClick={() => profilePicInputRef.current.click()} className="relative w-24 h-24 rounded-full bg-gray-800 cursor-pointer overflow-hidden group border-2" style={{ borderColor: `var(--theme-color)` }}>
-                              {profilePicPreview ? <img src={profilePicPreview} className="w-full h-full object-cover" /> : 
-                               (currentUser.photoURL ? <img src={currentUser.photoURL} className="w-full h-full object-cover" /> : <User className="w-10 h-10 m-auto mt-7 text-gray-500" />)}
-                              <div className="absolute inset-0 bg-black/50 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity"><Camera className="text-white w-8 h-8" /></div>
-                           </div>
-                           <input type="file" ref={profilePicInputRef} className="hidden" accept="image/*" onChange={e => { if(e.target.files[0]) { setProfilePicFile(e.target.files[0]); setProfilePicPreview(URL.createObjectURL(e.target.files[0])); } }} />
-                        </div>
-
-                        <div>
-                           <label className="text-xs font-bold uppercase tracking-wider opacity-60 ml-1 text-gray-500">Display Name</label>
-                           <input type="text" value={newDisplayName} onChange={e => setNewDisplayName(e.target.value)} 
-                              className={`w-full mt-1 p-3 rounded-lg border outline-none focus:ring-2 transition-all ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-gray-50 border-gray-200'}`}
-                              style={{ borderColor: `var(--theme-color)` }} />
-                        </div>
-
-                        <div>
-                           <label className="text-xs font-bold uppercase tracking-wider opacity-60 ml-1 flex items-center gap-1 text-gray-500"><Palette size={12}/> Color Theme</label>
-                           <div className="flex gap-3 mt-2">
-                              {Object.keys(themeColors).map((colorKey) => (
-                                 <button key={colorKey} type="button" onClick={() => setTheme(colorKey)}
-                                    className={`w-8 h-8 rounded-full border-2 transition-all ${theme === colorKey ? 'border-white scale-110' : 'border-transparent'}`}
-                                    style={{ backgroundColor: themeColors[colorKey].primary }} 
-                                 />
-                              ))}
-                           </div>
-                        </div>
-
-                        <div>
-                           <label className="text-xs font-bold uppercase tracking-wider opacity-60 ml-1 text-gray-500">Chat Wallpaper</label>
-                           <div className="flex gap-3 mt-2">
-                              <input type="file" ref={wallpaperInputRef} className="hidden" accept="image/*" onChange={e => { if(e.target.files[0]) { setWallpaperFile(e.target.files[0]); setWallpaperPreview(URL.createObjectURL(e.target.files[0])); } }} />
-                              <button type="button" onClick={() => wallpaperInputRef.current.click()} className="px-4 py-2 text-sm border rounded-lg hover:bg-gray-100 dark:hover:bg-gray-800 dark:border-gray-700 dark:text-gray-300 transition-colors">Select Image</button>
-                              {(wallpaperPreview || wallpaper) && <button type="button" onClick={() => { setWallpaperFile(null); setWallpaperPreview(''); setWallpaper(''); }} className="px-4 py-2 text-sm border border-red-500/50 text-red-500 rounded-lg hover:bg-red-500/10">Remove</button>}
-                           </div>
-                           {(wallpaperPreview || wallpaper) && <img src={wallpaperPreview || wallpaper} className="mt-3 h-24 w-full object-cover rounded-lg border border-gray-700" />}
-                        </div>
-
-                        <div>
-                           <label className="text-xs font-bold uppercase tracking-wider opacity-60 ml-1 flex items-center gap-1 text-gray-500"><Database size={12}/> Backup Frequency</label>
-                           <select value={selectedBackupFrequency} onChange={e => setSelectedBackupFrequency(e.target.value)}
-                              className={`w-full mt-1 p-3 rounded-lg border outline-none ${darkMode ? 'bg-gray-800 border-gray-700' : 'bg-gray-50 border-gray-200'}`}
-                              style={{ borderColor: `var(--theme-color)` }}>
-                              <option value="off">Off</option>
-                              <option value="daily">Daily</option>
-                              <option value="weekly">Weekly</option>
-                           </select>
-                           
-                           <button type="button" onClick={handleExportChat} className="mt-3 w-full flex items-center justify-center gap-2 p-2 bg-gray-100 dark:bg-gray-800 rounded-lg hover:bg-gray-200 dark:hover:bg-gray-700 transition-colors border border-transparent dark:border-gray-700">
-                              <Save size={16} /> Export Chat to JSON
-                           </button>
-                        </div>
-                     </form>
+                  <div>
+                    <label className="text-xs font-black uppercase tracking-wider">Display Name</label>
+                    <input
+                      type="text"
+                      value={newDisplayName}
+                      onChange={(e) => setNewDisplayName(e.target.value)}
+                      className="w-full mt-1.5 px-3.5 py-2.5 rounded-xl border-2 text-sm font-semibold focus:outline-none"
+                      style={{
+                        background: 'var(--panel-alt)',
+                        borderColor: 'var(--border-line)',
+                        color: 'var(--text-main)',
+                      }}
+                    />
                   </div>
 
-                  {/* FOOTER (Sticky Save/Apply Button) */}
-                  <div className="p-6 border-t shrink-0 dark:border-gray-800">
-                      <button type="submit" form="settings-form" disabled={isUpdatingProfile} className="w-full py-3.5 text-white rounded-xl font-bold shadow-lg transition-all transform hover:scale-[1.02] flex items-center justify-center gap-2" style={{ backgroundColor: `var(--theme-color)` }}>
-                        <Save size={18} /> {isUpdatingProfile ? 'Saving...' : 'Save & Apply Changes'}
-                     </button>
+                  <div>
+                    <label className="text-xs font-black uppercase tracking-wider">
+                      Custom Wallpaper (Auto-adapts App Colors!)
+                    </label>
+                    <div className="flex gap-2 mt-2">
+                      <input
+                        type="file"
+                        ref={wallpaperInputRef}
+                        className="hidden"
+                        accept="image/*"
+                        onChange={(e) => {
+                          if (e.target.files[0]) {
+                            setWallpaperFile(e.target.files[0]);
+                            setWallpaperPreview(URL.createObjectURL(e.target.files[0]));
+                          }
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => wallpaperInputRef.current.click()}
+                        className="px-4 py-2 rounded-xl text-xs font-black toon-btn btn-sec"
+                      >
+                        Upload Wallpaper
+                      </button>
+                      {(wallpaperPreview || wallpaper) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWallpaperFile(null);
+                            setWallpaperPreview('');
+                            setWallpaper('');
+                          }}
+                          className="px-4 py-2 rounded-xl text-xs font-black toon-btn btn-danger-toon"
+                        >
+                          Use Scene Instead
+                        </button>
+                      )}
+                    </div>
+                    {(wallpaperPreview || wallpaper) && (
+                      <img
+                        src={wallpaperPreview || wallpaper}
+                        alt="Wallpaper preview"
+                        className="mt-3 h-24 w-full object-cover rounded-xl border-2"
+                        style={{ borderColor: 'var(--border-line)' }}
+                      />
+                    )}
                   </div>
-               </motion.div>
-            </div>
-         )}
-      </AnimatePresence>
 
-      {/* DISAPPEARING MESSAGES MODAL */}
-      <AnimatePresence>
-        {isDisappearingModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-            <motion.div initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} exit={{ scale: 0.9, opacity: 0 }}
-               className={`w-full max-w-sm p-6 rounded-2xl shadow-2xl border ${darkMode ? 'bg-gray-900 border-gray-800' : 'bg-white border-gray-200'}`}>
-               <div className="text-center mb-6">
-                  <div className="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-3" style={{ backgroundColor: `var(--theme-color)`, opacity: 0.1 }}>
-                     <Clock size={28} style={{ color: `var(--theme-color)`, opacity: 10 }} />
+                  <div>
+                    <label className="text-xs font-black uppercase tracking-wider flex items-center gap-1">
+                      <Database size={12} /> Backup Frequency
+                    </label>
+                    <select
+                      value={selectedBackupFrequency}
+                      onChange={(e) => setSelectedBackupFrequency(e.target.value)}
+                      className="w-full mt-1.5 px-3.5 py-2.5 rounded-xl border-2 text-sm font-semibold focus:outline-none"
+                      style={{
+                        background: 'var(--panel-alt)',
+                        borderColor: 'var(--border-line)',
+                        color: 'var(--text-main)',
+                      }}
+                    >
+                      <option value="off">Off</option>
+                      <option value="daily">Daily</option>
+                      <option value="weekly">Weekly</option>
+                    </select>
                   </div>
-                  <h3 className="font-bold text-xl">Disappearing Messages</h3>
-                  <p className="text-sm opacity-60 mt-1 text-gray-400">Select how long messages stay visible</p>
-               </div>
-               
-               <div className="space-y-2">
-                  {Object.entries(disappearingMessageDurations).map(([key, val]) => (
-                     <button key={key} onClick={async () => {
-                        const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
-                        await setDoc(doc(db, 'chats', chatRoomId), { disappearingMessages: { duration: val.duration } }, { merge: true });
-                        setIsDisappearingModalOpen(false);
-                     }} className={`w-full text-left p-4 rounded-xl border transition-all ${currentChatConfig?.disappearingMessages?.duration === val.duration ? 'text-white' : 'border-transparent hover:bg-gray-800 dark:text-gray-300'}`}
-                        style={{ backgroundColor: currentChatConfig?.disappearingMessages?.duration === val.duration ? `var(--theme-color)` : '', borderColor: currentChatConfig?.disappearingMessages?.duration === val.duration ? `var(--theme-color)` : '' }}>
-                        <div className="flex justify-between items-center">
-                           <span className="font-medium">{val.label}</span>
-                           {currentChatConfig?.disappearingMessages?.duration === val.duration && <Check size={18} />}
-                        </div>
-                     </button>
-                  ))}
-               </div>
-               <button onClick={() => setIsDisappearingModalOpen(false)} className="mt-6 w-full py-3 border border-gray-700 rounded-xl font-medium text-gray-400 hover:text-white hover:bg-gray-800 transition-colors">Cancel</button>
+                </form>
+              </div>
+
+              <div
+                className="p-4 border-t-2 shrink-0"
+                style={{ borderColor: 'var(--border-line)' }}
+              >
+                <button
+                  type="submit"
+                  form="settings-form"
+                  disabled={isUpdatingProfile}
+                  className="w-full py-3 rounded-xl text-sm font-black toon-btn btn-prim flex items-center justify-center gap-2"
+                >
+                  <Save size={16} />
+                  <span>{isUpdatingProfile ? 'Saving...' : 'Save & Apply'}</span>
+                </button>
+              </div>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
 
-      {/* SEND FILE CONFIRMATION (WITH CHECKBOXES) */}
+      {/* --- DISAPPEARING MESSAGES MODAL --- */}
       <AnimatePresence>
-         {fileToSend && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-               <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} 
-                  className={`w-full max-w-sm p-6 rounded-2xl shadow-2xl border ${darkMode ? 'bg-gray-900 border-gray-800' : 'bg-white border-gray-200'}`}>
-                  <h3 className="font-bold text-xl mb-4">Send Attachment?</h3>
-                  
-                  <div className="bg-gray-800 rounded-xl p-4 mb-6 border border-gray-700">
-                     {filePreview ? <img src={filePreview} className="max-h-48 mx-auto rounded-lg shadow-sm" /> : <div className="flex justify-center py-8"><File size={48} className="opacity-50 text-white" /></div>}
-                     <p className="text-sm truncate text-center mt-3 font-medium opacity-80 text-gray-300">{fileToSend.name}</p>
-                     
-                     <div className="mt-4 space-y-2 border-t border-gray-700 pt-3">
-                        <label className="flex items-center gap-2 text-sm text-gray-400 cursor-pointer hover:text-white">
-                           <input type="checkbox" checked={allowDownload} onChange={e => setAllowDownload(e.target.checked)} className="rounded bg-gray-700 border-gray-600 focus:ring-2" style={{ color: `var(--theme-color)`, borderColor: `var(--theme-color)` }} />
-                           Allow Download
-                        </label>
-                        <label className="flex items-center gap-2 text-sm text-gray-400 cursor-pointer hover:text-white">
-                           <input type="checkbox" checked={allowForward} onChange={e => setAllowForward(e.target.checked)} className="rounded bg-gray-700 border-gray-600 focus:ring-2" style={{ color: `var(--theme-color)`, borderColor: `var(--theme-color)` }} />
-                           Allow Forward
-                        </label>
-                     </div>
-                  </div>
+        {isDisappearingModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="w-full max-w-sm p-6 rounded-2xl toon-card space-y-4"
+            >
+              <div className="text-center space-y-1">
+                <h3 className="font-black text-lg">Disappearing Messages</h3>
+                <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  Choose how long new messages stay visible
+                </p>
+              </div>
 
-                  <div className="flex gap-3">
-                     <button onClick={() => setFileToSend(null)} className="flex-1 py-3 border border-gray-700 rounded-xl font-medium text-gray-400 hover:text-white hover:bg-gray-800">Cancel</button>
-                     <button onClick={handleConfirmSendFile} className="flex-1 py-3 text-white rounded-xl font-bold shadow-lg transition-all transform hover:scale-105" style={{ backgroundColor: `var(--theme-color)` }}>Send</button>
-                  </div>
-               </motion.div>
-            </div>
-         )}
+              <div className="space-y-2">
+                {Object.entries(disappearingMessageDurations).map(([key, val]) => {
+                  const active = currentChatConfig?.disappearingMessages?.duration === val.duration;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={async () => {
+                        const chatRoomId = [currentUser.uid, selectedChatUser.uid].sort().join('_');
+                        await setDoc(
+                          doc(db, 'chats', chatRoomId),
+                          { disappearingMessages: { duration: val.duration } },
+                          { merge: true }
+                        );
+                        setIsDisappearingModalOpen(false);
+                      }}
+                      className={`w-full text-left p-3.5 rounded-xl toon-btn ${
+                        active ? 'btn-prim' : 'btn-sec'
+                      } flex justify-between items-center font-bold text-sm`}
+                    >
+                      <span>{val.label}</span>
+                      {active && <Check size={16} />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setIsDisappearingModalOpen(false)}
+                className="w-full py-2.5 rounded-xl text-xs font-black toon-btn btn-sec"
+              >
+                Cancel
+              </button>
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
 
-      {/* FORWARDING MODAL */}
+      {/* --- SEND FILE CONFIRMATION MODAL --- */}
       <AnimatePresence>
-         {isForwarding && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
-               <motion.div initial={{ y: 20, opacity: 0 }} animate={{ y: 0, opacity: 1 }} 
-                  className={`w-full max-w-sm p-6 rounded-2xl shadow-2xl border ${darkMode ? 'bg-gray-900 border-gray-800' : 'bg-white border-gray-200'}`}>
-                  <div className="flex justify-between items-center mb-4">
-                     <h3 className="font-bold text-lg">Forward to...</h3>
-                     <button onClick={() => setIsForwarding(false)}><X className="text-gray-500" /></button>
+        {fileToSend && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ y: 16, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              className="w-full max-w-sm p-6 rounded-2xl toon-card space-y-4"
+            >
+              <h3 className="font-black text-lg">Send Attachment?</h3>
+
+              <div
+                className="rounded-xl p-4 border-2 space-y-3"
+                style={{ background: 'var(--panel-alt)', borderColor: 'var(--border-line)' }}
+              >
+                {filePreview ? (
+                  <img src={filePreview} alt="Preview" className="max-h-48 mx-auto rounded-lg" />
+                ) : (
+                  <div className="flex justify-center py-6">
+                    <File size={44} className="opacity-60" />
                   </div>
-                  <div className="max-h-60 overflow-y-auto space-y-2">
-                     {users.map(u => (
-                        <button key={u.uid} onClick={() => handleForwardMessage(u)} 
-                           className="w-full flex items-center p-3 hover:bg-gray-800 rounded-xl transition-colors text-left">
-                           <div className="w-10 h-10 rounded-full bg-gray-700 flex items-center justify-center overflow-hidden mr-3">
-                              {u.photoURL ? <img src={u.photoURL} className="w-full h-full object-cover"/> : <User className="text-gray-400"/>}
-                           </div>
-                           <span className="text-gray-200 font-medium">{u.displayName}</span>
-                        </button>
-                     ))}
-                  </div>
-               </motion.div>
-            </div>
-         )}
+                )}
+                <p className="text-xs truncate text-center font-bold">{fileToSend.name}</p>
+
+                <div className="space-y-2 border-t pt-2.5" style={{ borderColor: 'var(--border-line)' }}>
+                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowDownload}
+                      onChange={(e) => setAllowDownload(e.target.checked)}
+                    />
+                    Allow Download
+                  </label>
+                  <label className="flex items-center gap-2 text-xs font-bold cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={allowForward}
+                      onChange={(e) => setAllowForward(e.target.checked)}
+                    />
+                    Allow Forward
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setFileToSend(null)}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black toon-btn btn-sec"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmSendFile}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black toon-btn btn-prim"
+                >
+                  Send
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
 
-      {/* CALL UI OVERLAY */}
+      {/* --- FORWARDING MODAL --- */}
+      <AnimatePresence>
+        {isForwarding && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ y: 16, opacity: 0 }}
+              animate={{ y: 0, opacity: 1 }}
+              className="w-full max-w-sm p-6 rounded-2xl toon-card space-y-4"
+            >
+              <div className="flex justify-between items-center">
+                <h3 className="font-black text-lg">Forward to...</h3>
+                <button type="button" onClick={() => setIsForwarding(false)}>
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="max-h-60 overflow-y-auto space-y-2 no-scrollbar">
+                {users.map((u) => (
+                  <button
+                    key={u.uid}
+                    type="button"
+                    onClick={() => handleForwardMessage(u)}
+                    className="w-full flex items-center p-2.5 rounded-xl toon-btn btn-sec text-left gap-3"
+                  >
+                    <ContactAvatar user={u} size="sm" showStatus={false} />
+                    <span className="text-sm font-bold truncate">{u.displayName}</span>
+                  </button>
+                ))}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* --- IN-APP DELETE MESSAGE CONFIRMATION MODAL --- */}
+      <AnimatePresence>
+        {messageToDelete && (
+          <div
+            onClick={() => setMessageToDelete(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+          >
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm p-6 rounded-2xl toon-card space-y-4"
+            >
+              <div className="space-y-1">
+                <h3 className="font-black text-lg">Delete message?</h3>
+                <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                  This replaces the message with &ldquo;This message was deleted.&rdquo; for everyone in this chat.
+                </p>
+              </div>
+              <div className="flex gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setMessageToDelete(null)}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black toon-btn btn-sec"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmDeleteMessage}
+                  className="flex-1 py-2.5 rounded-xl text-xs font-black toon-btn btn-danger-toon"
+                >
+                  Delete
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* --- IMAGE LIGHTBOX MODAL --- */}
+      <AnimatePresence>
+        {viewingMessage && (
+          <div
+            onClick={() => setViewingMessage(null)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="max-w-3xl w-full toon-card rounded-2xl overflow-hidden"
+            >
+              <div
+                className="px-4 py-3 border-b-2 flex items-center justify-between"
+                style={{ borderColor: 'var(--border-line)' }}
+              >
+                <span className="text-sm font-black">Shared Image</span>
+                <div className="flex items-center gap-2">
+                  {viewingMessage.allowDownload !== false && (
+                    <button
+                      type="button"
+                      onClick={() => window.open(viewingMessage.fileUrl, '_blank')}
+                      className="px-3 py-1 rounded-lg text-xs font-black toon-btn btn-prim"
+                    >
+                      Open Original
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setViewingMessage(null)}
+                    className="p-1.5 rounded-lg toon-btn btn-sec"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+              </div>
+              <div className="p-3 bg-black flex items-center justify-center">
+                <img
+                  src={viewingMessage.fileUrl}
+                  alt="Full preview"
+                  className="max-h-[75vh] w-auto object-contain rounded-lg"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* --- CALL UI OVERLAY --- */}
       <AnimatePresence>
         {showCallUI && selectedChatUser && (
-          <div className="fixed top-24 right-4 z-50 w-full max-w-xs sm:max-w-sm">
-            <CallUI
-              otherUserId={selectedChatUser.uid}
-              otherUserName={selectedChatUser.displayName}
-              incomingCallData={incomingCallData} 
-              onClose={() => { setShowCallUI(false); setIncomingCallData(null); }}
-            />
-          </div>
+          <CallUI
+            otherUserId={selectedChatUser.uid}
+            otherUserName={selectedChatUser.displayName}
+            otherUserPhoto={selectedChatUser.photoURL}
+            otherUserMood={selectedChatUser.mood || 'chill'}
+            incomingCallData={incomingCallData}
+            initialVideo={callInitialVideo}
+            onClose={() => {
+              setShowCallUI(false);
+              setIncomingCallData(null);
+              setCallInitialVideo(false);
+            }}
+          />
         )}
       </AnimatePresence>
     </div>

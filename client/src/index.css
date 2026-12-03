@@ -2,148 +2,188 @@
 @tailwind components;
 @tailwind utilities;
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+:root {
+  --bg-image: none;
+  --scrim-alpha: 0.42;
+  --edge-alpha: 0.88;
+  --shell-bg: #fff7ee;
+  --panel-bg: #fffdf9;
+  --panel-glass: rgba(255, 253, 249, 0.88);
+  --panel-alt: #ffedd5;
+  --ink: #2a160c;
+  --border-line: #2a160c;
+  --text-main: #2a160c;
+  --text-muted: #7c5340;
+  --btn-primary-bg: #fb923c;
+  --btn-primary-text: #271003;
+  --btn-sec-bg: #ffffff;
+  --btn-acc-bg: #0f766e;
+  --btn-acc-text: #ffffff;
+  --bubble-in: rgba(255, 253, 249, 0.95);
+  --bubble-in-text: #2a160c;
+  --bubble-out: #fed7aa;
+  --bubble-out-text: #2a160c;
+  --scrim-rgb: 255, 247, 238;
+  --chip-highlight: #99f6e4;
+}
 
 * {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
 }
 
 body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-    min-height: 100vh;
-    overflow-x: hidden;
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: var(--shell-bg);
+  color: var(--text-main);
+  min-height: 100vh;
+  overflow-x: hidden;
+  transition: background-color 0.25s ease, color 0.25s ease;
 }
 
-/* Default custom scrollbar (light/transparent) */
+::selection {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.mono-tag {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  letter-spacing: 0.04em;
+}
+
+/* Neo-Brutalist Cartoon Frame & Buttons */
+.app-frame {
+  background-color: var(--shell-bg);
+  color: var(--text-main);
+  border: 2.5px solid var(--border-line);
+  box-shadow: 6px 6px 0px var(--ink);
+  transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease;
+}
+
+.toon-card {
+  background: var(--panel-bg);
+  border: 2px solid var(--border-line);
+  box-shadow: 4px 4px 0px var(--ink);
+}
+
+.toon-btn {
+  border: 2px solid var(--border-line);
+  box-shadow: 2.5px 2.5px 0px var(--ink);
+  transition: transform 0.1s ease, box-shadow 0.1s ease, background-color 0.2s ease, color 0.2s ease;
+  cursor: pointer;
+}
+
+.toon-btn:hover:not(:disabled) {
+  transform: translate(-1px, -1px);
+  box-shadow: 3.5px 3.5px 0px var(--ink);
+}
+
+.toon-btn:active:not(:disabled) {
+  transform: translate(1.5px, 1.5px);
+  box-shadow: 1px 1px 0px var(--ink);
+}
+
+.btn-prim {
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  border-color: var(--border-line);
+}
+
+.btn-sec {
+  background: var(--btn-sec-bg);
+  color: var(--text-main);
+  border-color: var(--border-line);
+}
+
+.btn-acc {
+  background: var(--btn-acc-bg);
+  color: var(--btn-acc-text);
+  border-color: var(--border-line);
+}
+
+.btn-danger-toon {
+  background: #fb7185;
+  color: #ffffff;
+  border-color: #17172b;
+}
+
+/* Full-Bleed Horizontal Scenic Canvas + Soft Edge Blend */
+.chat-scenic {
+  position: relative;
+  background-image: var(--bg-image);
+  background-size: cover;
+  background-position: center;
+  transition: background-image 0.25s ease;
+}
+
+.chat-scenic-blend {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(var(--scrim-rgb), var(--edge-alpha)) 0%,
+    rgba(var(--scrim-rgb), var(--scrim-alpha)) 22%,
+    rgba(var(--scrim-rgb), var(--scrim-alpha)) 78%,
+    rgba(var(--scrim-rgb), var(--edge-alpha)) 100%
+  );
+  transition: background 0.3s ease;
+}
+
+@keyframes floatBob {
+  0%, 100% {
+    transform: translateY(0px) rotate(-1deg);
+  }
+  50% {
+    transform: translateY(-3px) rotate(2deg);
+  }
+}
+
+.bob {
+  animation: floatBob 2.8s ease-in-out infinite;
+}
+
+/* Custom Scrollbars */
 ::-webkit-scrollbar {
-    width: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
-    background: rgba(255, 255, 255, 0.1);
-    border-radius: 4px;
+  background: transparent;
 }
 
 ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.3);
-    border-radius: 4px;
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 9999px;
 }
 
-    ::-webkit-scrollbar-thumb:hover {
-        background: rgba(255, 255, 255, 0.5);
-    }
-
-/* +++ ADDED: Custom BLACK scrollbar for specific elements +++ */
-/* Add the "custom-scrollbar" class to any scrollable div */
-.custom-scrollbar::-webkit-scrollbar {
-    width: 8px;
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
-.custom-scrollbar::-webkit-scrollbar-track {
-    background: transparent;
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
-.custom-scrollbar::-webkit-scrollbar-thumb {
-    background-color: #2d3748; /* Dark gray/black color */
-    border-radius: 20px;
-    border: 2px solid transparent;
-    background-clip: content-box;
-}
-
-    .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-        background-color: #4a5568; /* Slightly lighter on hover */
-    }
-
-
-/* Glass morphism effect */
-.glass {
-    background: rgba(255, 255, 255, 0.1);
-    backdrop-filter: blur(10px);
-    border: 1px solid rgba(255, 255, 255, 0.2);
-    box-shadow: 0 8px 32px 0 rgba(31, 38, 135, 0.37);
-}
-
-/* Floating particles animation */
-@keyframes float-particles {
-    0%, 100% {
-        transform: translateY(0px) rotate(0deg);
-    }
-
-    50% {
-        transform: translateY(-20px) rotate(180deg);
-    }
-}
-
-.particle {
-    animation: float-particles 6s ease-in-out infinite;
-}
-
-    .particle:nth-child(2) {
-        animation-delay: -2s;
-    }
-
-    .particle:nth-child(3) {
-        animation-delay: -4s;
-    }
-
-/* Input focus effects */
-.input-focus {
-    transition: all 0.3s ease;
-}
-
-    .input-focus:focus {
-        transform: scale(1.02);
-        box-shadow: 0 0 20px rgba(59, 130, 246, 0.3);
-    }
-
-/* Button hover effects */
-.btn-hover {
-    transition: all 0.3s ease;
-    position: relative;
-    overflow: hidden;
-}
-
-    .btn-hover::before {
-        content: '';
-        position: absolute;
-        top: 0;
-        left: -100%;
-        width: 100%;
-        height: 100%;
-        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.2), transparent);
-        transition: left 0.5s;
-    }
-
-    .btn-hover:hover::before {
-        left: 100%;
-    }
-
-    .btn-hover:hover {
-        transform: translateY(-2px);
-        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.2);
-    }
-
-/* Loading spinner */
 .spinner {
-    border: 3px solid rgba(255, 255, 255, 0.3);
-    border-top: 3px solid #ffffff;
-    border-radius: 50%;
-    width: 20px;
-    height: 20px;
-    animation: spin 1s linear infinite;
+  border: 2.5px solid rgba(0, 0, 0, 0.2);
+  border-top: 2.5px solid currentColor;
+  border-radius: 50%;
+  width: 18px;
+  height: 18px;
+  animation: spin 0.75s linear infinite;
 }
 
 @keyframes spin {
-    0% {
-        transform: rotate(0deg);
-    }
-
-    100% {
-        transform: rotate(360deg);
-    }
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
 }

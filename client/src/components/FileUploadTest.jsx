@@ -1,20 +1,25 @@
 // client/src/components/FileUploadTest.jsx
 import { useState } from "react";
-import { uploadFile } from "../utils/storageService"; // note relative path
+import { uploadFile } from "../utils/storageService";
 
 export default function FileUploadTest() {
   const [file, setFile] = useState(null);
   const [url, setUrl] = useState("");
+  const [statusMsg, setStatusMsg] = useState("");
 
   async function handleUpload() {
-    if (!file) return alert("Pick a file first!");
+    if (!file) {
+      setStatusMsg("Pick a file first!");
+      return;
+    }
     try {
+      setStatusMsg("Uploading...");
       const downloadUrl = await uploadFile(file);
       setUrl(downloadUrl);
-      console.log("Uploaded:", downloadUrl);
+      setStatusMsg("Uploaded!");
     } catch (err) {
       console.error(err);
-      alert("Upload failed: " + err.message);
+      setStatusMsg("Upload failed: " + err.message);
     }
   }
 
@@ -22,6 +27,7 @@ export default function FileUploadTest() {
     <div style={{ padding: 20 }}>
       <input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       <button onClick={handleUpload} style={{ marginLeft: 8 }}>Upload</button>
+      {statusMsg && <p>{statusMsg}</p>}
       {url && (
         <p>
           Uploaded: <a href={url} target="_blank" rel="noreferrer">Open</a>

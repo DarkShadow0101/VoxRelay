@@ -1,13 +1,16 @@
 import React, { useEffect, useRef, useState } from "react";
 import CryptoJS from "crypto-js";
 import { useAuth } from "../../contexts/AuthContext";
-import { Phone, PhoneOff, Mic, MicOff, User, Video, VideoOff } from 'lucide-react';
+import { ContactAvatar } from "../MoodAvatar";
+import { Phone, PhoneOff, Mic, MicOff, Video, VideoOff } from 'lucide-react';
 
 export default function CallUI({
   otherUserId: propOtherUserId,
   otherUserName = "Remote User",
   otherUserPhoto = null, // Expects URL or null
+  otherUserMood = "chill",
   incomingCallData = null,
+  initialVideo = false,
   enableSignalEncryption = true,
   onClose = () => {},
 }) {
@@ -27,15 +30,19 @@ export default function CallUI({
   const [status, setStatus] = useState(incomingCallData ? "ringing" : "calling");
   const statusRef = useRef(status);
   const onCloseRef = useRef(onClose);
+  const endedRef = useRef(false);
+  const closeTimeoutRef = useRef(null);
 
   useEffect(() => { statusRef.current = status; }, [status]);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
 
   const [isMuted, setIsMuted] = useState(false);
   const [isVideoEnabled, setIsVideoEnabled] = useState(false);
-  const [hasRemoteVideo, setHasRemoteVideo] = useState(false); // NEW: Track remote video state
+  const [hasRemoteVideo, setHasRemoteVideo] = useState(false);
   const [duration, setDuration] = useState(0);
-  const [imgError, setImgError] = useState(false); 
+  const [callAlert, setCallAlert] = useState(null);
+  const [floatingReactions, setFloatingReactions] = useState([]);
+  const [callReason, setCallReason] = useState("");
   
   // Track remote stream in ref so we can re-attach it when UI mounts
   const remoteStreamRefVal = useRef(null); 
@@ -243,12 +250,24 @@ export default function CallUI({
 
   const getLocalMedia = async () => {
     try {
-      // Always start with audio
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: true,
+        video: Boolean(initialVideo),
+      });
+      if (initialVideo && stream.getVideoTracks().length > 0) {
+        setIsVideoEnabled(true);
+      }
       localStreamRef.current = stream;
       return stream;
     } catch (err) {
-      alert("Microphone access denied.");
+      if (initialVideo) {
+        try {
+          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+          localStreamRef.current = audioOnly;
+          return audioOnly;
+        } catch {}
+      }
+      setCallAlert("Microphone access was denied. Please allow microphone permissions in your browser.");
       endCall("local-error");
     }
   };
@@ -314,7 +333,7 @@ export default function CallUI({
          
        } catch(e) {
          console.error("Failed to enable video", e);
-         alert("Could not access camera.");
+         setCallAlert("Could not access camera. Please check camera permissions.");
        }
     }
   };
@@ -363,20 +382,66 @@ export default function CallUI({
     } catch (e) { setStatus("error"); }
   };
 
+  const triggerReaction = (emoji, broadcast = true) => {
+    const id = `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const left = 18 + Math.floor(Math.random() * 64);
+    setFloatingReactions((prev) => [...prev, { id, emoji, left }]);
+    setTimeout(() => {
+      setFloatingReactions((prev) => prev.filter((r) => r.id !== id));
+    }, 1800);
+    if (broadcast && otherUserIdRef.current) {
+      sendSignal("reaction", { emoji });
+    }
+  };
+
+  const cleanupMediaAndPeer = () => {
+    if (pcRef.current) {
+      pcRef.current.ontrack = null;
+      pcRef.current.onicecandidate = null;
+      pcRef.current.onconnectionstatechange = null;
+      try { pcRef.current.close(); } catch {}
+      pcRef.current = null;
+    }
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+      localStreamRef.current = null;
+    }
+    if (remoteStreamRefVal.current) {
+      remoteStreamRefVal.current.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+      remoteStreamRefVal.current = null;
+    }
+    if (remoteAudioRef.current) remoteAudioRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    iceCandidatesQueue.current = [];
+  };
+
   const endCall = (reason = "local-hangup") => {
+    if (endedRef.current) return;
+    endedRef.current = true;
     console.log("Ending call, reason:", reason);
-    if (pcRef.current) { pcRef.current.close(); pcRef.current = null; }
-    if (localStreamRef.current) { localStreamRef.current.getTracks().forEach(t => t.stop()); localStreamRef.current = null; }
-    if (reason === "local-hangup" && otherUserIdRef.current) sendSignal("hangup", { reason });
+
+    cleanupMediaAndPeer();
+
+    if ((reason === "local-hangup" || reason === "declined") && otherUserIdRef.current) {
+      sendSignal("hangup", { reason });
+    }
+
     setStatus("ended");
     setIsVideoEnabled(false);
-    
-    // Force cleanup after delay
-    setTimeout(() => {
+    setHasRemoteVideo(false);
+
+    closeTimeoutRef.current = setTimeout(() => {
       if (onCloseRef.current) onCloseRef.current();
-      window.location.reload(); // Temporary fix: hard refresh to clear WebRTC state ghosts
-    }, 1500);
+    }, 850);
   };
+
+  useEffect(() => {
+    return () => {
+      if (closeTimeoutRef.current) clearTimeout(closeTimeoutRef.current);
+      cleanupMediaAndPeer();
+    };
+  }, []);
 
   // --- Signal Listener ---
   useEffect(() => {
@@ -390,6 +455,14 @@ export default function CallUI({
          console.log("Received hangup signal");
          if(statusRef.current !== 'ended') endCall("remote-hangup"); 
          return; 
+      }
+      if (envelope.type === "reaction" && payload?.emoji) {
+         triggerReaction(payload.emoji, false);
+         return;
+      }
+      if (envelope.type === "call-reason" && payload?.reason) {
+         setCallReason(payload.reason);
+         return;
       }
       if (envelope.type === "answer" && pc) {
         try {
@@ -415,126 +488,283 @@ export default function CallUI({
   }, []);
 
   return (
-    // BACKDROP BLURRED OVERLAY
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
       <audio ref={remoteAudioRef} autoPlay playsInline />
-      
-      {/* MAIN CARD (Adaptive Size) */}
-      <div className={`w-full bg-white dark:bg-gray-800 rounded-3xl shadow-2xl overflow-hidden transform transition-all duration-500 border border-white/10 flex flex-col ${isVideoEnabled || hasRemoteVideo ? 'max-w-4xl h-[80vh]' : 'max-w-sm'}`}>
-        
-        {/* VIDEO AREA (If enabled) */}
-        {(isVideoEnabled || hasRemoteVideo) && (
-           <div className="flex-1 relative bg-black flex items-center justify-center overflow-hidden group">
-              {/* Remote Video */}
-              {hasRemoteVideo ? (
-                 <video ref={remoteVideoRef} className="w-full h-full object-contain" autoPlay playsInline />
-              ) : (
-                 // Show Avatar if remote video is off but local video is on
-                 <div className="flex flex-col items-center justify-center opacity-50">
-                    <div className="w-32 h-32 rounded-full border-4 border-gray-700 bg-gray-800 overflow-hidden flex items-center justify-center mb-4">
-                        {otherUserPhoto && !imgError ? (
-                           <img src={otherUserPhoto} className="w-full h-full object-cover" alt="User" onError={() => setImgError(true)} />
-                        ) : ( <User size={64} className="text-gray-500" /> )}
-                    </div>
-                    <p className="text-white font-semibold text-lg">{otherUserName}</p>
-                    <p className="text-gray-400 text-sm">Camera Off</p>
-                 </div>
-              )}
-              
-              {/* Local Video (PiP) */}
-              {isVideoEnabled && (
-                  <div className="absolute bottom-4 right-4 w-32 h-48 bg-gray-900 rounded-xl overflow-hidden border-2 border-white/20 shadow-xl z-10">
-                     <video ref={localVideoRef} className="w-full h-full object-cover transform scale-x-[-1]" autoPlay playsInline muted />
-                  </div>
-              )}
-           </div>
-        )}
 
-        {/* HEADER GRADIENT (Only if no video active or overlaying) */}
-        {!(isVideoEnabled || hasRemoteVideo) && (
-        <div className="h-28 bg-gradient-to-r from-blue-600 to-purple-600 relative shrink-0">
-           <div className="absolute -bottom-12 left-1/2 transform -translate-x-1/2">
-              <div className="relative">
-                 {/* PROFILE PICTURE */}
-                 <div className="w-28 h-28 rounded-full border-4 border-white dark:border-gray-800 bg-gray-700 overflow-hidden flex items-center justify-center shadow-lg">
-                    {otherUserPhoto && !imgError ? (
-                       <img src={otherUserPhoto} className="w-full h-full object-cover" alt="User" onError={() => setImgError(true)} />
-                    ) : ( <User size={48} className="text-gray-300" /> )}
-                 </div>
-                 
-                 {/* ANIMATIONS */}
-                 {(status === 'ringing' || status === 'calling') && (
-                    <>
-                      <span className="absolute inset-0 rounded-full border-2 border-white/50 animate-[ping_1.5s_cubic-bezier(0,0,0.2,1)_infinite]"></span>
-                      <span className="absolute inset-0 rounded-full border-2 border-white/30 animate-[ping_1.5s_cubic-bezier(0,0,0.2,1)_infinite_0.5s]"></span>
-                    </>
-                 )}
-                 {status === 'in-call' && <div className="absolute bottom-1 right-1 w-5 h-5 bg-green-500 border-2 border-white dark:border-gray-800 rounded-full"></div>}
-              </div>
-           </div>
-        </div>
-        )}
+      <div
+        className={`w-full toon-card rounded-2xl overflow-hidden flex flex-col chat-scenic transition-all duration-300 ${
+          isVideoEnabled || hasRemoteVideo ? 'max-w-4xl h-[82vh]' : 'max-w-md'
+        }`}
+      >
+        <div className="chat-scenic-blend" />
 
-        {/* CALL INFO & CONTROLS */}
-        <div className={`px-6 text-center flex flex-col ${isVideoEnabled || hasRemoteVideo ? 'pb-6 pt-4 bg-gray-900' : 'pt-14 pb-8'}`}>
-           
-           {/* Text Info */}
-           <div className="mb-6">
-              <h3 className={`text-2xl font-bold tracking-tight ${isVideoEnabled || hasRemoteVideo ? 'text-white' : 'text-gray-900 dark:text-white'}`}>{otherUserName}</h3>
-              <p className="text-sm font-semibold text-blue-500 uppercase tracking-wider">
-                 {status === 'ringing' ? 'Incoming Call...' : 
-                  status === 'calling' ? 'Calling...' : 
-                  status === 'in-call' ? formatTime(duration) : 
-                  status === 'connecting' ? 'Connecting...' : 'Call Ended'}
+        {callAlert && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
+            <div className="w-full max-w-xs p-5 rounded-2xl toon-card space-y-4 text-center">
+              <h4 className="font-black text-base">Device Permission</h4>
+              <p className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                {callAlert}
               </p>
-           </div>
+              <button
+                type="button"
+                onClick={() => setCallAlert(null)}
+                className="w-full py-2 rounded-xl text-xs font-black toon-btn btn-prim"
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        )}
 
-           {/* ACTION BUTTONS */}
-           <div className="flex justify-center items-center gap-6">
-              {status === 'ringing' ? (
-                 <>
-                    <button onClick={answerCall} className="w-16 h-16 rounded-full bg-green-500 hover:bg-green-600 flex items-center justify-center text-white shadow-xl transition-all hover:scale-110"><Phone size={28} fill="currentColor" /></button>
-                    <button onClick={() => endCall("declined")} className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center text-white shadow-xl transition-all hover:scale-110"><PhoneOff size={28} /></button>
-                 </>
-              ) : status === 'ended' ? (
-                 <button onClick={handleClose} className="px-8 py-3 bg-gray-200 dark:bg-gray-700 rounded-full font-bold text-gray-700 dark:text-white hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors">
-                    Close
-                 </button>
-              ) : (
-                 <>
-                    {/* Mute */}
-                    {status === 'in-call' && (
-                       <button onClick={() => {
-                          if(localStreamRef.current) {
-                             const audioTrack = localStreamRef.current.getAudioTracks()[0];
-                             if(audioTrack) {
-                                 // If currently muted (isMuted=true), we want to ENABLE it (true).
-                                 // If currently unmuted (isMuted=false), we want to DISABLE it (false).
-                                 audioTrack.enabled = isMuted; 
-                                 setIsMuted(!isMuted);
-                             }
-                          }
-                       }} className={`w-14 h-14 rounded-full flex items-center justify-center shadow-md transition-all active:scale-95 ${isMuted ? 'bg-white text-gray-900' : 'bg-gray-700/50 text-white hover:bg-gray-700'}`}>
-                          {isMuted ? <MicOff size={24} /> : <Mic size={24} />}
-                       </button>
-                    )}
+        {/* TOP CALL HUD */}
+        <div
+          className="relative z-10 px-5 py-3 border-b-2 flex items-center justify-between backdrop-blur-md"
+          style={{ borderColor: 'var(--border-line)', background: 'var(--panel-glass)' }}
+        >
+          <div className="flex items-center gap-2.5">
+            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 border border-[#17172b] animate-pulse" />
+            <span className="text-sm font-black">{otherUserName}</span>
+          </div>
+          <span
+            className="px-3 py-0.5 rounded-full border-2 text-xs font-black mono-tag tabular-nums"
+            style={{
+              background: 'var(--btn-primary-bg)',
+              color: 'var(--btn-primary-text)',
+              borderColor: 'var(--border-line)',
+            }}
+          >
+            {status === 'ringing'
+              ? 'Incoming Call'
+              : status === 'calling'
+              ? 'Calling...'
+              : status === 'in-call'
+              ? formatTime(duration)
+              : status === 'connecting'
+              ? 'Connecting...'
+              : 'Call Ended'}
+          </span>
+        </div>
 
-                    {/* Video Toggle (NEW) */}
-                    {status === 'in-call' && (
-                        <button onClick={toggleVideo} className={`w-14 h-14 rounded-full flex items-center justify-center shadow-md transition-all active:scale-95 ${isVideoEnabled ? 'bg-white text-gray-900' : 'bg-gray-700/50 text-white hover:bg-gray-700'}`}>
-                           {isVideoEnabled ? <Video size={24} /> : <VideoOff size={24} />}
-                        </button>
-                    )}
-                    
-                    {/* End Call */}
-                    {status !== 'ended' && (
-                       <button onClick={() => endCall("local-hangup")} className="w-16 h-16 rounded-full bg-red-500 hover:bg-red-600 flex items-center justify-center text-white shadow-xl transition-all hover:scale-110 active:scale-95">
-                          <PhoneOff size={28} />
-                       </button>
-                    )}
-                 </>
+        {/* FLOATING LIVE CALL REACTIONS */}
+        <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
+          {floatingReactions.map((r) => (
+            <span
+              key={r.id}
+              style={{ left: `${r.left}%`, bottom: '84px' }}
+              className="absolute text-3xl animate-bounce drop-shadow-md transition-all duration-1000"
+            >
+              {r.emoji}
+            </span>
+          ))}
+        </div>
+
+        {/* VIDEO / AUDIO STAGE */}
+        {(isVideoEnabled || hasRemoteVideo) ? (
+          <div className="flex-1 relative bg-black/75 flex items-center justify-center overflow-hidden z-10">
+            {hasRemoteVideo ? (
+              <video ref={remoteVideoRef} className="w-full h-full object-contain" autoPlay playsInline />
+            ) : (
+              <div className="flex flex-col items-center justify-center space-y-3">
+                <div className="scale-125">
+                  <ContactAvatar
+                    user={{ uid: otherUserIdRef.current, displayName: otherUserName, photoURL: otherUserPhoto, mood: otherUserMood, isOnline: true }}
+                    size="lg"
+                    showStatus={true}
+                  />
+                </div>
+                <p className="text-white font-black text-base pt-1">{otherUserName}</p>
+                <p className="text-xs text-slate-300 font-semibold">Camera off</p>
+              </div>
+            )}
+
+            {isVideoEnabled && (
+              <div
+                className="absolute bottom-4 right-4 w-36 h-48 rounded-2xl overflow-hidden border-2 shadow-[4px_4px_0px_var(--ink)] z-10 bg-slate-900"
+                style={{ borderColor: 'var(--border-line)' }}
+              >
+                <video
+                  ref={localVideoRef}
+                  className="w-full h-full object-cover transform scale-x-[-1]"
+                  autoPlay
+                  playsInline
+                  muted
+                />
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="relative z-10 py-10 px-6 flex flex-col items-center justify-end min-h-[270px] space-y-4">
+            {/* Compact Halo Avatar so Background Art Shines Behind */}
+            <div className="relative flex items-center justify-center">
+              {(status === 'ringing' || status === 'calling' || status === 'connecting') && (
+                <>
+                  <span
+                    className="absolute w-24 h-24 rounded-2xl border-2 animate-ping opacity-45"
+                    style={{ borderColor: 'var(--btn-primary-bg)' }}
+                  />
+                </>
               )}
-           </div>
+              <div className="scale-125 relative z-10">
+                <ContactAvatar
+                  user={{ uid: otherUserIdRef.current, displayName: otherUserName, photoURL: otherUserPhoto, mood: otherUserMood, isOnline: status === 'in-call' }}
+                  size="lg"
+                  showStatus={true}
+                />
+              </div>
+            </div>
+
+            {/* Compact Floating Nameplate Pill */}
+            <div
+              className="px-5 py-2.5 rounded-2xl border-2 shadow-[3px_3px_0px_var(--ink)] backdrop-blur-md text-center space-y-1.5"
+              style={{ background: 'var(--panel-glass)', borderColor: 'var(--border-line)' }}
+            >
+              <h3 className="text-base font-black leading-none">{otherUserName}</h3>
+              {callReason && (
+                <div
+                  className="inline-block px-2.5 py-0.5 rounded-full border text-[11px] font-black"
+                  style={{
+                    background: 'var(--btn-primary-bg)',
+                    color: 'var(--btn-primary-text)',
+                    borderColor: 'var(--border-line)',
+                  }}
+                >
+                  💬 {callReason}
+                </div>
+              )}
+              <div className="flex items-center justify-center gap-2">
+                <span className="text-xs font-bold" style={{ color: 'var(--text-muted)' }}>
+                  {status === 'in-call'
+                    ? 'Voice Connected'
+                    : status === 'ringing'
+                    ? 'Incoming Voice Call'
+                    : status === 'ended'
+                    ? 'Call Ended'
+                    : 'Ringing Peer...'}
+                </span>
+                {status === 'in-call' && (
+                  <span className="flex items-end gap-0.5 h-3">
+                    <span className="w-1 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="w-1 h-3 rounded-full bg-emerald-400 animate-pulse" />
+                    <span className="w-1 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  </span>
+                )}
+              </div>
+              {status === 'calling' && (
+                <div className="flex flex-wrap justify-center gap-1 pt-1">
+                  {['Quick question', 'Study check', 'Hang out'].map((tag) => (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => {
+                        setCallReason(tag);
+                        sendSignal('call-reason', { reason: tag });
+                      }}
+                      className="px-2 py-0.5 rounded-full border text-[10px] font-black"
+                      style={{
+                        borderColor: 'var(--border-line)',
+                        background: callReason === tag ? 'var(--btn-primary-bg)' : 'var(--panel-alt)',
+                        color: callReason === tag ? 'var(--btn-primary-text)' : 'var(--text-main)',
+                      }}
+                    >
+                      {tag}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* CALL CONTROLS BAR */}
+        <div
+          className="relative z-10 px-5 py-3.5 border-t-2 flex flex-wrap justify-center items-center gap-2.5 backdrop-blur-md"
+          style={{ borderColor: 'var(--border-line)', background: 'var(--panel-glass)' }}
+        >
+          {status === 'ringing' ? (
+            <>
+              <button
+                onClick={answerCall}
+                aria-label="Answer call"
+                className="px-5 py-2.5 rounded-xl text-xs font-black toon-btn btn-prim flex items-center gap-2"
+              >
+                <Phone size={18} fill="currentColor" />
+                <span>Answer</span>
+              </button>
+              <button
+                onClick={() => endCall('declined')}
+                aria-label="Decline call"
+                className="px-5 py-2.5 rounded-xl text-xs font-black toon-btn btn-danger-toon flex items-center gap-2"
+              >
+                <PhoneOff size={18} />
+                <span>Decline</span>
+              </button>
+            </>
+          ) : status === 'ended' ? (
+            <button
+              onClick={handleClose}
+              className="px-6 py-2.5 rounded-xl text-xs font-black toon-btn btn-sec"
+            >
+              Back to Chat
+            </button>
+          ) : (
+            <>
+              <button
+                onClick={() => {
+                  if (localStreamRef.current) {
+                    const audioTrack = localStreamRef.current.getAudioTracks()[0];
+                    if (audioTrack) {
+                      audioTrack.enabled = isMuted;
+                      setIsMuted(!isMuted);
+                    }
+                  }
+                }}
+                aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+                className={`px-3.5 py-2 rounded-xl text-xs font-black toon-btn flex items-center gap-1.5 ${
+                  isMuted ? 'btn-prim' : 'btn-sec'
+                }`}
+              >
+                {isMuted ? <MicOff size={16} /> : <Mic size={16} />}
+                <span>{isMuted ? 'Unmuted' : 'Mute'}</span>
+              </button>
+
+              {status === 'in-call' && (
+                <button
+                  onClick={toggleVideo}
+                  aria-label={isVideoEnabled ? 'Turn off camera' : 'Turn on camera'}
+                  className={`px-3.5 py-2 rounded-xl text-xs font-black toon-btn flex items-center gap-1.5 ${
+                    isVideoEnabled ? 'btn-prim' : 'btn-sec'
+                  }`}
+                >
+                  {isVideoEnabled ? <Video size={16} /> : <VideoOff size={16} />}
+                  <span>{isVideoEnabled ? 'Cam On' : 'Video'}</span>
+                </button>
+              )}
+
+              {/* Silent Live Call Reactions */}
+              <div className="flex items-center gap-1">
+                {['🔥', '👏', '😂'].map((em) => (
+                  <button
+                    key={em}
+                    type="button"
+                    onClick={() => triggerReaction(em, true)}
+                    className="w-8 h-8 rounded-xl toon-btn btn-sec text-sm flex items-center justify-center"
+                    title={`Send ${em} reaction`}
+                  >
+                    {em}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                onClick={() => endCall('local-hangup')}
+                aria-label="End call"
+                className="px-4 py-2 rounded-xl text-xs font-black toon-btn btn-danger-toon flex items-center gap-1.5"
+              >
+                <PhoneOff size={16} />
+                <span>End</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
     </div>
